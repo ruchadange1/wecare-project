@@ -112,11 +112,21 @@ def evaluate_case(engine: InvestigationEngine, case: dict, semantic: bool) -> di
         hits = engine._retrieve_semantic(tag, tsr, notes)
         semantic_status = engine._semantic_status
         if semantic_status == "unavailable":
-            # Issue 5: fail hybrid evaluation if semantic retrieval failed
+            # Fail hybrid evaluation if semantic retrieval failed.
             return {
                 "service_tag": tag,
                 "skipped": True,
                 "reason": f"semantic retrieval failed: {notes[-1] if notes else 'unknown'}",
+            }
+        # Also reject if the budget was zero — no search actually ran.
+        if semantic_status != "used":
+            return {
+                "service_tag": tag,
+                "skipped": True,
+                "reason": (
+                    f"semantic retrieval did not run (status={semantic_status!r}). "
+                    "Hybrid evaluation requires semantic_used=true for every case."
+                ),
             }
         if hits:
             engine._semantic_chunks_added = add_semantic_hits(
@@ -225,6 +235,10 @@ def main():
 
     # Aggregate
     active = [r for r in results if not r.get("skipped")]
+    skipped = [r for r in results if r.get("skipped")]
+    if skipped and semantic:
+        print(f"\n  WARNING: {len(skipped)} case(s) skipped in hybrid mode — "
+              f"semantic did not run for every case.")
     if active:
         total_facts = sum(r["facts_total"] for r in active)
         total_selected = sum(r["facts_selected"] for r in active)

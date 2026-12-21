@@ -361,10 +361,16 @@ class InvestigationEngine:
             return []
         try:
             from app.semantic import INDEX_DIR, SemanticIndex
-            # Issue 3: SEMANTIC_MAX_CHUNKS=0 means no search runs — never report "used"
+            # SEMANTIC_MAX_CHUNKS must be > 0 when SEMANTIC_RETRIEVAL=true.
+            # Zero or negative means no search would ever run, which is a
+            # configuration error — not a valid "disabled" state.
             if config.SEMANTIC_MAX_CHUNKS <= 0:
-                self._semantic_status = "disabled"
-                notes.append("WECARE_SEMANTIC_MAX_CHUNKS=0: semantic search is disabled.")
+                self._semantic_status = "unavailable"
+                reason = (
+                    f"WECARE_SEMANTIC_MAX_CHUNKS={config.SEMANTIC_MAX_CHUNKS} — "
+                    "must be > 0 when WECARE_SEMANTIC_RETRIEVAL=true"
+                )
+                notes.append(f"Semantic retrieval failed — {reason}.")
                 return []
             index = SemanticIndex(self.store, embedder, self.index_dir or INDEX_DIR)
             hits = index.retrieve_for_tsr(service_tag, source_tsr)

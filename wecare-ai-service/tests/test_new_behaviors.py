@@ -651,98 +651,98 @@ class CitationFinalRetryTests(unittest.TestCase):
 
 class ReadyEndpointTests(unittest.TestCase):
     """The /ready endpoint must return 503 for any missing production requirement
-    (Issue 4)."""
+    (Issue 4). Uses a lightweight in-process client with load_chunks patched so
+    the lifespan never loads the real 46K-chunk dataset."""
 
-    def _get_ready(self, semantic=True, llm_provider="ollama",
-                   ollama_reachable=True, model_available=True, api_key="testkey"):
+    @classmethod
+    def _call_ready(cls, semantic=True, budget=5, llm_provider="ollama",
+                    ollama_reachable=True, model_available=True, api_key="testkey"):
         from fastapi.testclient import TestClient
         from app.main import app as fastapi_app
+        from app.load_chunks import ChunkStore, ValidationReport
+        import urllib.request, urllib.error
 
-        # Patch config
+        class _FakeResp:
+            def __init__(self, body): self._b = body.encode()
+            def read(self): return self._b
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+
+        empty_store = ChunkStore([])
+        empty_report = ValidationReport()
+
         patches = [
+            mock.patch("app.main.load_chunks", return_value=(empty_store, empty_report)),
             mock.patch.object(config, "SEMANTIC_RETRIEVAL", semantic),
+            mock.patch.object(config, "SEMANTIC_MAX_CHUNKS", budget),
             mock.patch.object(config, "LLM_PROVIDER", llm_provider),
             mock.patch.object(config, "OLLAMA_MODEL", "qwen2.5:3b"),
             mock.patch.object(config, "API_KEY", api_key),
         ]
-
-        # Mock BGE embedder
         from app import semantic as sem_mod
-        if semantic:
-            embedder_mock = (TinyEmbedder() if semantic else None, None)
-            patches.append(mock.patch.object(sem_mod, "get_runtime_embedder",
-                                             return_value=embedder_mock))
-
-        # Mock Ollama HTTP call
-        import urllib.request
-        import urllib.error
-        import io
-
-        class FakeResponse:
-            def __init__(self, body):
-                self._body = body.encode()
-            def read(self):
-                return self._body
-            def __enter__(self):
-                return self
-            def __exit__(self, *a):
-                pass
-
+        from app.semantic import reset_runtime_embedder
+        reset_runtime_embedder()
+        # Always mock get_runtime_embedder so /ready never loads the real BGE model
+        patches.append(mock.patch.object(
+            sem_mod, "get_runtime_embedder",
+            return_value=(TinyEmbedder() if semantic else None,
+                          None if semantic else "disabled"),
+        ))
         if not ollama_reachable:
-            patches.append(mock.patch("urllib.request.urlopen",
-                                      side_effect=urllib.error.URLError("refused")))
+            patches.append(mock.patch(
+                "urllib.request.urlopen",
+                side_effect=urllib.error.URLError("refused"),
+            ))
         else:
             models = [{"name": "qwen2.5:3b"}] if model_available else []
-            patches.append(mock.patch("urllib.request.urlopen",
-                                      return_value=FakeResponse(json.dumps({"models": models}))))
+            patches.append(mock.patch(
+                "urllib.request.urlopen",
+                return_value=_FakeResp(json.dumps({"models": models})),
+            ))
 
         for p in patches:
             p.start()
-
         try:
-            client = TestClient(fastapi_app)
-            response = client.get("/ready")
+            with TestClient(fastapi_app) as client:
+                response = client.get("/ready")
             return response.status_code, response.json()
         finally:
-            for p in patches:
-                try:
-                    p.stop()
-                except RuntimeError:
-                    pass
+            for p in reversed(patches):
+                try: p.stop()
+                except RuntimeError: pass
+            reset_runtime_embedder()
 
     def test_all_ok_returns_200(self):
-        status, body = self._get_ready()
+        status, body = self._call_ready()
         self.assertEqual(status, 200)
         self.assertTrue(body["ready"])
 
     def test_semantic_disabled_returns_503(self):
-        """SEMANTIC_RETRIEVAL=false must make /ready return 503 in production."""
-        status, body = self._get_ready(semantic=False)
+        status, body = self._call_ready(semantic=False)
         self.assertEqual(status, 503)
         self.assertFalse(body["ready"])
         self.assertIn("bge_model", body["not_ready"])
 
     def test_extractive_provider_returns_503(self):
-        """LLM_PROVIDER=extractive is evaluation-only — must fail /ready."""
-        status, body = self._get_ready(llm_provider="extractive")
+        status, body = self._call_ready(llm_provider="extractive")
         self.assertEqual(status, 503)
         self.assertFalse(body["ready"])
         self.assertIn("ollama", body["not_ready"])
 
     def test_ollama_unreachable_returns_503(self):
-        status, body = self._get_ready(ollama_reachable=False)
+        status, body = self._call_ready(ollama_reachable=False)
         self.assertEqual(status, 503)
         self.assertFalse(body["ready"])
         self.assertIn("ollama", body["not_ready"])
 
     def test_model_not_available_returns_503(self):
-        status, body = self._get_ready(model_available=False)
+        status, body = self._call_ready(model_available=False)
         self.assertEqual(status, 503)
         self.assertFalse(body["ready"])
         self.assertIn("ollama_model", body["not_ready"])
 
     def test_missing_api_key_returns_503(self):
-        status, body = self._get_ready(api_key="")
+        status, body = self._call_ready(api_key="")
         self.assertEqual(status, 503)
         self.assertFalse(body["ready"])
         self.assertIn("auth", body["not_ready"])
@@ -912,3 +912,215 @@ class AtomicCacheWriteTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Mandatory semantic budget regression tests
+# ─────────────────────────────────────────────────────────────────────────────
+
+class SemanticBudgetValidationTests(unittest.TestCase):
+    """SEMANTIC_MAX_CHUNKS <= 0 with SEMANTIC_RETRIEVAL=true is a configuration
+    error that must be caught early and clearly reported."""
+
+    # ── helpers ──────────────────────────────────────────────────────────────
+
+    def _engine_with(self, embedder=None):
+        store, _ = load_chunks(write_jsonl(faulty_server("AAA1111") + quiet_server()))
+        from app.investigation import InvestigationEngine
+        return InvestigationEngine(
+            store, summaries_dir=tempfile.mkdtemp(),
+            embedder=embedder or TinyEmbedder(),
+            index_dir=tempfile.mkdtemp(),
+        )
+
+    # ── Fix 1: investigation raises InvestigationError for zero budget ────────
+
+    def test_zero_budget_with_retrieval_enabled_raises_503(self):
+        """SEMANTIC_MAX_CHUNKS=0 + SEMANTIC_RETRIEVAL=true must fail the AI job,
+        not silently complete with rule-only evidence."""
+        from app.investigation import InvestigationError
+        engine = self._engine_with()
+        with mock.patch.object(config, "SEMANTIC_RETRIEVAL", True), \
+             mock.patch.object(config, "SEMANTIC_MAX_CHUNKS", 0):
+            with self.assertRaises(InvestigationError) as ctx:
+                engine.investigate("AAA1111", save=False)
+        self.assertEqual(ctx.exception.status_code, 503)
+        self.assertIn("mandatory", str(ctx.exception).lower())
+
+    def test_negative_budget_with_retrieval_enabled_raises_503(self):
+        """Negative SEMANTIC_MAX_CHUNKS must be treated the same as zero."""
+        from app.investigation import InvestigationError
+        engine = self._engine_with()
+        with mock.patch.object(config, "SEMANTIC_RETRIEVAL", True), \
+             mock.patch.object(config, "SEMANTIC_MAX_CHUNKS", -1):
+            with self.assertRaises(InvestigationError) as ctx:
+                engine.investigate("AAA1111", save=False)
+        self.assertEqual(ctx.exception.status_code, 503)
+
+    def test_zero_budget_with_retrieval_disabled_succeeds(self):
+        """When SEMANTIC_RETRIEVAL=false the budget value is irrelevant — no error."""
+        engine = self._engine_with()
+        with mock.patch.object(config, "SEMANTIC_RETRIEVAL", False), \
+             mock.patch.object(config, "SEMANTIC_MAX_CHUNKS", 0):
+            r = engine.investigate("AAA1111", save=False)
+        self.assertEqual(r["method"]["semantic_retrieval"], "disabled")
+        self.assertTrue(r["findings"])
+
+    def test_valid_budget_with_retrieval_enabled_succeeds(self):
+        """Positive budget with retrieval enabled must run search and succeed."""
+        from app.semantic import SemanticIndex
+        engine = self._engine_with()
+        with mock.patch.object(config, "SEMANTIC_RETRIEVAL", True), \
+             mock.patch.object(config, "SEMANTIC_MAX_CHUNKS", 3), \
+             mock.patch.object(SemanticIndex, "retrieve_for_tsr", return_value=[]):
+            r = engine.investigate("AAA1111", save=False)
+        # Zero hits is a valid search outcome — not a failure
+        self.assertEqual(r["method"]["semantic_retrieval"], "used")
+        self.assertTrue(r["findings"])
+
+    # ── Fix 2: /ready returns 503 for invalid semantic budget ─────────────────
+
+    def _get_ready(self, semantic=True, budget=5, api_key="testkey",
+                   llm_provider="ollama", ollama_ok=True, model_ok=True):
+        from fastapi.testclient import TestClient
+        from app.main import app as fastapi_app
+        from app.load_chunks import ChunkStore, ValidationReport
+        from app.semantic import reset_runtime_embedder
+        import urllib.request, urllib.error
+
+        class _FakeResp:
+            def __init__(self, body): self._b = body.encode()
+            def read(self): return self._b
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+
+        empty_store = ChunkStore([])
+        empty_report = ValidationReport()
+        reset_runtime_embedder()
+
+        patches = [
+            mock.patch("app.main.load_chunks", return_value=(empty_store, empty_report)),
+            mock.patch.object(config, "SEMANTIC_RETRIEVAL", semantic),
+            mock.patch.object(config, "SEMANTIC_MAX_CHUNKS", budget),
+            mock.patch.object(config, "LLM_PROVIDER", llm_provider),
+            mock.patch.object(config, "OLLAMA_MODEL", "qwen2.5:3b"),
+            mock.patch.object(config, "API_KEY", api_key),
+        ]
+        from app import semantic as sem_mod
+        # Always mock get_runtime_embedder so /ready never loads the real BGE model
+        patches.append(mock.patch.object(
+            sem_mod, "get_runtime_embedder",
+            return_value=(TinyEmbedder() if (semantic and budget > 0) else None,
+                          None if (semantic and budget > 0) else "unavailable"),
+        ))
+        if ollama_ok:
+            models = [{"name": "qwen2.5:3b"}] if model_ok else []
+            patches.append(mock.patch(
+                "urllib.request.urlopen",
+                return_value=_FakeResp(json.dumps({"models": models})),
+            ))
+        else:
+            patches.append(mock.patch(
+                "urllib.request.urlopen",
+                side_effect=urllib.error.URLError("refused"),
+            ))
+
+        for p in patches:
+            p.start()
+        try:
+            with TestClient(fastapi_app) as client:
+                response = client.get("/ready")
+            return response.status_code, response.json()
+        finally:
+            for p in reversed(patches):
+                try: p.stop()
+                except RuntimeError: pass
+            reset_runtime_embedder()
+
+    def test_ready_zero_budget_returns_503(self):
+        status, body = self._get_ready(semantic=True, budget=0)
+        self.assertEqual(status, 503)
+        self.assertFalse(body["ready"])
+        self.assertIn("semantic_budget", body["not_ready"])
+
+    def test_ready_negative_budget_returns_503(self):
+        status, body = self._get_ready(semantic=True, budget=-1)
+        self.assertEqual(status, 503)
+        self.assertFalse(body["ready"])
+        self.assertIn("semantic_budget", body["not_ready"])
+
+    def test_ready_valid_budget_does_not_flag_semantic_budget(self):
+        status, body = self._get_ready(semantic=True, budget=5)
+        # semantic_budget must not appear in not_ready when budget is valid
+        self.assertNotIn("semantic_budget", body.get("not_ready", []))
+        self.assertEqual(body["details"].get("semantic_budget"), "ok")
+
+    # ── Fix 3: hybrid evaluation skips cases where semantic_used=false ────────
+
+    def _run_eval_case(self, semantic_status_to_inject):
+        """Call evaluate_case with a patched _retrieve_semantic that sets the
+        given status without loading a real model."""
+        import sys
+        sys.path.insert(0, str(__import__("pathlib").Path(
+            __file__).resolve().parent.parent))
+        from eval.inspect_gold import evaluate_case
+        import app.config as cfg_mod
+
+        store, _ = load_chunks(write_jsonl(
+            faulty_server("AAA1111") + quiet_server()
+        ))
+        from app.investigation import InvestigationEngine
+        engine = InvestigationEngine(
+            store, summaries_dir=tempfile.mkdtemp(),
+            embedder=TinyEmbedder(), index_dir=tempfile.mkdtemp(),
+        )
+
+        # Inject the desired status without running the real retrieval
+        def _fake_retrieve(service_tag, source_tsr, notes):
+            engine._semantic_status = semantic_status_to_inject
+            engine._semantic_chunks_added = 0
+            if semantic_status_to_inject == "unavailable":
+                notes.append("injected failure for test")
+            return []
+
+        engine._retrieve_semantic = _fake_retrieve
+
+        case = {
+            "service_tag": "AAA1111",
+            "purpose": "test",
+            "facts": [
+                {
+                    "id": "T-1",
+                    "description": "Watchdog timer reset",
+                    "match_text": "The watchdog timer reset the system.",
+                    "expected_source_file": "CurrentMBSEL.txt",
+                    "expected_severity": "critical",
+                    "expect_historical": False,
+                    "verified": True,
+                }
+            ],
+        }
+        orig = cfg_mod.SEMANTIC_RETRIEVAL
+        cfg_mod.SEMANTIC_RETRIEVAL = True
+        try:
+            return evaluate_case(engine, case, semantic=True)
+        finally:
+            cfg_mod.SEMANTIC_RETRIEVAL = orig
+
+    def test_hybrid_eval_skips_when_semantic_unavailable(self):
+        """When semantic retrieval is unavailable, the case must be skipped."""
+        result = self._run_eval_case("unavailable")
+        self.assertTrue(result["skipped"])
+        self.assertIn("semantic retrieval failed", result["reason"].lower())
+
+    def test_hybrid_eval_skips_when_semantic_disabled(self):
+        """When semantic did not run (status=disabled), the case must be skipped."""
+        result = self._run_eval_case("disabled")
+        self.assertTrue(result["skipped"])
+        self.assertIn("semantic", result["reason"].lower())
+
+    def test_hybrid_eval_proceeds_when_semantic_used(self):
+        """When semantic ran successfully, the case must NOT be skipped."""
+        result = self._run_eval_case("used")
+        self.assertFalse(result.get("skipped", False))
+        self.assertIn("facts_total", result)

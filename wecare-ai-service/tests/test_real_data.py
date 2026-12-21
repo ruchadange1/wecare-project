@@ -12,7 +12,17 @@ class RealDataTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.store, cls.report = load_chunks(REAL_DATA)
+        # Rule-based mode: these tests verify evidence correctness, not BGE quality.
+        # Semantic retrieval is disabled so tests never load a real model.
+        from unittest import mock
+        from app import config
+        cls._sem_patcher = mock.patch.object(config, "SEMANTIC_RETRIEVAL", False)
+        cls._sem_patcher.start()
         cls.engine = InvestigationEngine(cls.store, summaries_dir=tempfile.mkdtemp())
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._sem_patcher.stop()
 
     def test_v2_counts(self):
         self.assertTrue(self.report.ok, self.report.problems[:3])

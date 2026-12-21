@@ -133,6 +133,17 @@ def ready(request: Request):
 
     # 1. BGE embedding model — mandatory when SEMANTIC_RETRIEVAL=true
     if config.SEMANTIC_RETRIEVAL:
+        # 1a. Budget must be > 0; zero means no search would ever run.
+        if config.SEMANTIC_MAX_CHUNKS <= 0:
+            issues["semantic_budget"] = (
+                f"WECARE_SEMANTIC_MAX_CHUNKS={config.SEMANTIC_MAX_CHUNKS} — "
+                "must be > 0 when WECARE_SEMANTIC_RETRIEVAL=true"
+            )
+            not_ready.append("semantic_budget")
+        else:
+            issues["semantic_budget"] = "ok"
+
+        # 1b. BGE embedding model must be loadable.
         from app.semantic import get_runtime_embedder
         embedder, err = get_runtime_embedder()
         if embedder is None:
@@ -144,6 +155,7 @@ def ready(request: Request):
         # SEMANTIC_RETRIEVAL=false is only allowed for evaluation/tests.
         # Flag it as not production-ready.
         issues["bge_model"] = "DISABLED — set WECARE_SEMANTIC_RETRIEVAL=true for production"
+        issues["semantic_budget"] = "not checked (retrieval disabled)"
         not_ready.append("bge_model")
 
     # 2. Ollama connectivity — mandatory when LLM_PROVIDER=ollama

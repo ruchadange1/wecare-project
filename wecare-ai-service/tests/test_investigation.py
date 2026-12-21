@@ -16,6 +16,20 @@ def engine():
     return InvestigationEngine(store, summaries_dir=tempfile.mkdtemp())
 
 
+# Module-level patcher: disable semantic retrieval for all investigation unit tests.
+# These tests verify rule-based logic and LLM behaviour, not BGE model quality.
+# Tests that explicitly exercise semantic retrieval inject their own embedder.
+_no_semantic = mock.patch.object(config, "SEMANTIC_RETRIEVAL", False)
+
+
+def setUpModule():
+    _no_semantic.start()
+
+
+def tearDownModule():
+    _no_semantic.stop()
+
+
 class ExtractiveTests(unittest.TestCase):
     def setUp(self):
         patcher = mock.patch.object(config, "LLM_PROVIDER", "extractive")
