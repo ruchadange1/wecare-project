@@ -39,9 +39,21 @@ wecare-project-main/wecare-upload-system/server/local-uploads/
 Thumbs.db
 .vscode/
 .idea/
+~$*
 
 # ── Zip archives (TSR bundles — customer data) ───────────────────────────
 *.zip
+
+# ── Raw TSR diagnostic data folder ───────────────────────────────────────
+tsr/
+
+# ── Loose files at workspace root (not project code) ─────────────────────
+/*.pdf
+/*.jpeg
+/*.jpg
+/*.png
+/*.json
+ai-data-analyzer.zip
 
 # ── Misc ─────────────────────────────────────────────────────────────────
 *.tmp
