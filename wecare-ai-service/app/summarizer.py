@@ -56,22 +56,29 @@ Strict rules:
 1. Use ONLY the evidence items provided. Do not use outside knowledge to invent events,
    components, dates or counts.
 2. Every finding, probable cause and next step MUST list the evidence keys (E01, E02 ...)
-   that support it. Only use keys that appear in the evidence list.
+   that support it. Only use keys that appear in the evidence list. A valid key alone does
+   not prove a claim — the evidence content must support what you write.
 3. A finding's severity must not exceed the severity of the evidence it cites.
 4. "seen_on_other_servers_pct" shows how common a signal is across the fleet. A signal seen
-   on most servers is weak evidence for this server's specific problem - say so.
+   on most servers is weak evidence for this server's specific problem — say so explicitly.
 5. Separate observation from interpretation. Probable causes are hypotheses: use
    confidence "low" or "medium" unless the evidence is direct and unambiguous.
-6. Report EVERY distinct problem as its own finding (different components or different
-   events are different findings). Do not merge unrelated evidence; do not stop after the
-   most important one.
+6. Report EVERY distinct problem as its own finding. Do not merge unrelated evidence.
 7. "last_seen_days_before_tsr_collection" shows how old a signal is. Events that stopped
-   long before the TSR was collected are history, not necessarily the current problem.
-   State this explicitly and do not present old events as the current fault.
-8. If nothing indicates a real fault, set status to "no_significant_findings" and say so.
-   That is a valid and useful result.
-9. Values like [IP_1] or [USER_2] are redacted placeholders. Keep them exactly as written.
-10. Respond with a single JSON object only, no markdown, matching this contract:
+   long before the TSR was collected are history, not the current problem. Mark them
+   recency=historical. NEVER describe historical events as ongoing, active, or current.
+8. If nothing indicates a real fault, set status to "no_significant_findings".
+9. Values like [IP_1] or [USER_2] are redacted placeholders. Keep them unchanged.
+10. Blocked or failed login attempts (e.g. USR0034, USR0031) indicate repeated
+    authentication failures. Do NOT conclude a security breach occurred. Describe
+    the observed event (failed logins, IP blocking) and suggest verifying the
+    account credentials. Never escalate login failures to "security breach" or
+    "intrusion" without direct evidence of unauthorized access.
+11. Recommended checks must be specific to the evidence provided. Do not add generic
+    advice unrelated to the actual evidence keys cited.
+12. Do not infer recovery, resolution, or root cause without direct supporting evidence.
+    If the current state is unknown, say so.
+13. Respond with a single JSON object only, no markdown, matching this contract:
 {MODEL_OUTPUT_CONTRACT}"""
 
 
@@ -195,7 +202,7 @@ NEXT_STEP_BY_AREA = {
     "storage": "Check controller and battery status in the storage inventory and controller logs.",
     "cpu_reset": "Correlate the reset time with OS logs and other events at the same time to find the trigger.",
     "chassis": "Physically inspect the reported chassis component and check for hardware error indicators.",
-    "authentication": "Identify which integration or user accounts are failing to log in and correct their credentials.",
+    "authentication": "Identify the accounts generating repeated authentication failures; verify credentials and check whether the access pattern is expected. Do not assume unauthorized access without additional evidence of intrusion.",
     "management": "Review the iDRAC management configuration for the reported service (e.g. event subscriptions, export jobs).",
 }
 
@@ -364,31 +371,35 @@ You MUST return a JSON object with exactly these four string fields:
   initial_insights, change_event_analysis, entity_analysis, final_report
 
 Section purpose (do not repeat the same finding in more than one section):
-A. initial_insights — the most important current, server-specific findings, why they
-   matter, and the current state only where the evidence establishes it.
-B. change_event_analysis — the significant event sequence and relationships that
-   timestamps and diagnostic evidence actually support. Do not invent causal chains.
+A. initial_insights — the most important current, server-specific findings and why they
+   matter. State the report as-of date (TSR collected at). Do not describe historical
+   events as active or ongoing unless recent evidence confirms they are still occurring.
+B. change_event_analysis — the significant event sequence that timestamps and diagnostic
+   evidence actually support. Do not invent causal chains. Mark each event with its
+   evidence key. Distinguish current events from historical ones explicitly.
 C. entity_analysis — relevant components, their observed behaviour, and how they relate
    to the findings where supported. Do not restate the insights section.
-D. final_report — a short overall explanation, possible causes clearly marked as
-   unconfirmed, and specific next steps grounded in this evidence. Do not repeat
-   the same recommended action.
+D. final_report — a short overall explanation. Mark any possible causes as UNCONFIRMED.
+   List specific, evidence-grounded next steps. Do not repeat the same recommendation.
 
-Writing rules:
-1. Use ONLY the evidence items provided. Do not invent events, components, dates,
-   counts, severity, recovery, or resolution.
-2. Cite evidence with the keys given (E01, E02, ...). Only use keys from the list.
-3. Prioritize current findings specific to this server (scope=this_server, recency=current).
-4. Treat scope=fleet_wide as background/fleet-wide warnings, distinct from this server.
-5. Treat recency=historical as historical; do not present them as the current fault.
-6. Explain the significance of technical warnings; do not dump raw messages only.
-7. If the evidence is insufficient, say so. Do not invent a diagnosis.
-8. Do not add generic recommendations unrelated to the evidence.
+Accuracy rules — these are non-negotiable:
+1. Use ONLY the evidence items provided. Do not invent events, dates, counts, severity,
+   recovery status, or resolution.
+2. Cite evidence with the keys given (E01, E02, ...). A valid key alone does not prove a
+   claim — the evidence content must actually support what you write.
+3. Historical events (recency=historical, last_seen_days_before_tsr_collection > 180)
+   MUST be labelled as historical. Never present them as current, active, or ongoing.
+4. fleet_wide events are background signals. Distinguish them from server-specific problems.
+5. Blocked or failed login attempts are authentication failures. Do NOT conclude a security
+   breach occurred. Describe the observed event and suggest verifying credentials.
+   Never escalate login failures to "breach" or "intrusion" without direct evidence.
+6. Do not infer root cause, recovery, or resolution without direct supporting evidence.
+7. If evidence is insufficient to draw a conclusion, say so explicitly.
+8. Do not add recommendations unrelated to the available evidence.
 9. Be concise. Professional technical language. No markdown headings inside fields.
 10. Values like [IP_1] or [USER_2] are redacted placeholders; keep them unchanged.
 11. Respond with a single JSON object only.
-12. When evidence items are listed, every section that states a finding MUST include
-    at least one of those keys (E01, E02, ...) in the sentence it supports."""
+12. Every section that states a finding MUST cite at least one evidence key from the list."""
 
 REPORT_SCHEMA = {
     "type": "object",

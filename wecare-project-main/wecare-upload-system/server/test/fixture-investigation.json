@@ -71,6 +71,17 @@
     "evidence_keys": [],
     "recency": "current",
     "scope": "fleet_wide"
+   },
+   {
+    "id": "F10",
+    "title": "Authentication: Repeated login failures from [IP_1]",
+    "area": "authentication",
+    "severity": "warning",
+    "confidence": "low",
+    "description": "Login attempts blocked for account [USER_1] from [IP_1] 138 times between 2026-07-25 and 2026-07-30. Seen on nearly all servers; authentication failures do not confirm unauthorized access.",
+    "evidence_keys": ["E04"],
+    "recency": "current",
+    "scope": "fleet_wide"
    }
   ],
   "probable_causes": [],
@@ -197,6 +208,33 @@
       "message_id": null,
       "severity": null,
       "excerpt": "3336 -rwxrwxr-x 1 root backup 3414235 Dec 19  2024 core.6.10.03.30.20.raidpop.199.gz"
+     }
+    ]
+   },
+   {
+    "key": "E04",
+    "type": "lifecycle_event",
+    "severity": "warning",
+    "area": "authentication",
+    "component": "iDRAC.Embedded.1",
+    "message_id": "USR0034",
+    "message": "Login attempt alert for [USER_1] from [IP_1] using API, IP will be blocked for 60 seconds.",
+    "occurrences": 138,
+    "first_seen": "2026-07-25T16:52:02-0500",
+    "last_seen": "2026-07-30T17:16:56-0500",
+    "seen_on_other_servers_pct": 91,
+    "last_seen_days_before_tsr_collection": 0,
+    "references": [
+     {
+      "chunk_id": "TSR20260731160128_ZZZ9999__chunk_000006",
+      "stable_ref": "TSR20260731160128_ZZZ9999.pl.zip::tsr/hardware/sysinfo/lcfiles/curr_lclog.xml::20-25",
+      "source_tsr": "TSR20260731160128_ZZZ9999.pl.zip",
+      "source_file": "tsr/hardware/sysinfo/lcfiles/curr_lclog.xml",
+      "line_range": "20-25",
+      "timestamp": "2026-07-25T16:52:02-0500",
+      "message_id": "USR0034",
+      "severity": "Warning",
+      "excerpt": "Login attempt alert for [USER_1] from [IP_1] using API, IP will be blocked for 60 seconds."
      }
     ]
    }

@@ -1,35 +1,55 @@
 /**
- * AI Investigation panel for the dashboard drawer.
- * Shows the automatic investigation of a TSR upload: no question is typed.
+ * WeCare AI Investigation panel — redesigned layout (v2).
+ *
+ * Renders into the drawer's #ai-investigation container.
  * All text from the API is HTML-escaped before display.
+ * No external dependencies.
+ *
+ * Layout sections:
+ *   A. Diagnostic Overview  — severity badge, method, as-of date, executive summary
+ *   B. Key Findings         — cards grouped by recency / scope
+ *   C. Recommended Checks   — numbered, evidence-linked, deduplicated
+ *   D. Supporting Evidence  — expandable, grouped by recency/scope
+ *   E. Timeline & Details   — expandable: timeline, components, limitations, citations
+ *   F. PDF export
  */
 (function (root) {
+  'use strict';
+
+  /* ── constants ──────────────────────────────────────────────────────────── */
   const PROCESSING = ['queued', 'downloading', 'validating', 'parsing', 'investigating'];
-  const SEV_CLASS = { critical: 'ai-sev-critical', warning: 'ai-sev-warning', informational: 'ai-sev-info', none: 'ai-sev-none' };
-  const REPORT_SECTIONS = [
-    ['initial_insights', 'Initial Insights'],
-    ['change_event_analysis', 'Change Event Analysis'],
-    ['entity_analysis', 'Entity Analysis'],
-    ['final_report', 'Final Report'],
-  ];
+  const SEV_ORDER  = { critical: 3, warning: 2, informational: 1, none: 0 };
 
-
+  /* ── utilities ──────────────────────────────────────────────────────────── */
   function esc(v) {
-    return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    return String(v ?? '').replace(/[&<>"']/g, c =>
+      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
-  const sev = (s) => `<span class="ai-sev ${SEV_CLASS[s] || 'ai-sev-info'}">${esc(s || 'unknown')}</span>`;
-  const day = (t) => (t ? esc(String(t).slice(0, 10)) : '');
+
+  function day(t) { return t ? esc(String(t).slice(0, 10)) : ''; }
+
+  function sevBadge(s) {
+    const cls = { critical: 'ai2-sev-critical', warning: 'ai2-sev-warning',
+      informational: 'ai2-sev-info', none: 'ai2-sev-none' }[s] || 'ai2-sev-info';
+    const labels = { critical: '⬤ Critical', warning: '▲ Warning',
+      informational: 'ℹ Informational', none: '✓ No Issues' };
+    return `<span class="ai2-sev-badge ${cls}" role="img" aria-label="${esc(s || 'unknown')}">${labels[s] || esc(s || 'Unknown')}</span>`;
+  }
+
   function message(kind, text, retry) {
-    return `<div class="ai-state ai-state-${kind}">${esc(text)}${retry ? ' <button class="ai-retry" data-ai-retry="1">Retry</button>' : ''}</div>`;
+    return `<div class="ai2-state ai2-state-${esc(kind)}" role="status">${esc(text)}${
+      retry ? ' <button class="ai2-retry" data-ai-retry="1">Retry</button>' : ''}</div>`;
   }
+
+  /* ── state rendering ────────────────────────────────────────────────────── */
   function renderState(payload) {
     const s = payload && payload.status;
-    if (!payload) return message('loading', 'Loading AI investigation…');
+    if (!payload)             return message('loading', 'Loading AI investigation…');
     if (s === 'not_applicable') return message('muted', payload.message || 'AI investigation applies to TSR bundles only.');
-    if (s === 'scan_pending') return message('loading', 'Waiting for the security scan to finish…');
+    if (s === 'scan_pending')  return message('loading', 'Waiting for the security scan to finish…');
     if (s === 'ai_unavailable') return message('error', 'The AI service is not reachable right now.', true);
-    if (s === 'not_started') return message('muted', 'No AI investigation exists for this upload yet.', true);
-    if (PROCESSING.includes(s)) return message('loading', `Investigating automatically… (${s})`);
+    if (s === 'not_started')   return message('muted', 'No AI investigation exists for this upload yet.', true);
+    if (PROCESSING.includes(s)) return message('loading', `Investigating automatically… (${esc(s)})`);
     if (s === 'failed') {
       const err = payload.error || {};
       return message('error', `Investigation failed: ${err.message || 'unknown error'}${err.code ? ` [${err.code}]` : ''}`, true);
@@ -38,178 +58,408 @@
     return message('error', 'Unexpected response from the AI service.');
   }
 
-  function renderEvidence(inv, keys) {
-    const byKey = Object.fromEntries((inv.evidence || []).map((e) => [e.key, e]));
-    return keys.map((k) => byKey[k]).filter(Boolean).map((e) => `
-      <div class="ai-evidence">
-        <div class="ai-evidence-head">${esc(e.key)} · ${esc(e.type)} · ${esc(e.occurrences)}×
-          ${e.first_seen ? ` · ${day(e.first_seen)}${e.last_seen && e.last_seen !== e.first_seen ? ` → ${day(e.last_seen)}` : ''}` : ''}
-          ${e.seen_on_other_servers_pct != null ? ` · on ${esc(e.seen_on_other_servers_pct)}% of other servers` : ''}</div>
-        <div class="ai-evidence-msg">${esc(e.message)}</div>
-        ${(e.references || []).map((r) => `
-          <div class="ai-ref">
-            <div class="ai-ref-meta mono">${esc(r.source_file)} · lines ${esc(r.line_range)}${r.timestamp ? ` · ${esc(r.timestamp)}` : ''}</div>
-            <pre class="ai-excerpt">${esc(r.excerpt)}</pre>
-            <button class="ai-source" data-ai-source="${esc(r.chunk_id)}">View source (${esc(r.chunk_id)})</button>
-            <pre class="ai-source-body" data-ai-source-body="${esc(r.chunk_id)}" hidden></pre>
-          </div>`).join('')}
-      </div>`).join('');
-  }
-
-  function renderFinding(inv, f) {
-    const llmMode = String(((inv.method || {}).summary_generated_by) || '').includes('rule-based coverage check');
-    return `
-      <details class="ai-finding">
-        <summary>${sev(f.severity)} <span class="ai-finding-title">${esc(f.title)}</span>${f.source === 'rules' && llmMode ? ' <span class="ai-tag">added by rule check</span>' : ''}</summary>
-        <div class="ai-finding-body">
-          <div>${esc(f.description)}</div>
-          <div class="ai-meta">Confidence: <b>${esc(f.confidence)}</b> · ${esc(f.recency)} · ${f.scope === 'fleet_wide' ? 'seen on nearly all servers' : 'specific to this server'} · evidence ${esc((f.evidence_keys || []).join(', '))}</div>
-          ${renderEvidence(inv, f.evidence_keys || [])}
-        </div>
-      </details>`;
-  }
-
-  function section(title, findings, inv, hint) {
-    if (!findings.length) return '';
-    return `<div class="ai-section"><div class="ai-section-title">${esc(title)}${hint ? ` <span class="ai-hint">${esc(hint)}</span>` : ''}</div>
-      ${findings.map((f) => renderFinding(inv, f)).join('')}</div>`;
-  }
-
-  function isLlmReport(inv) {
-    return String(((inv && inv.method) || {}).report_source) === 'llm';
-  }
-
-  function sectionText(inv, key) {
-    const report = inv.report || {};
-    return String(report[key] || '').trim();
-  }
-
-  function renderReport(inv) {
-    const llm = isLlmReport(inv);
-    const banner = llm ? '' : '<div class="ai-fallback-banner">Rule-based fallback — this report was not generated by the language model.</div>';
-    const blocks = REPORT_SECTIONS.map(([key, title]) => {
-      const text = sectionText(inv, key) || (!llm && key === 'initial_insights' ? String(inv.executive_summary || '').trim() : '');
-      const body = text ? esc(text) : '<span class="ai-hint">No additional content in this section.</span>';
-      return `<div class="ai-report-section"><h3>${esc(title)}</h3><div class="ai-report-text">${body}</div></div>`;
-    }).join('');
-    return `${banner}<div class="ai-report">${blocks}</div>
-      <button type="button" class="ai-pdf" data-ai-pdf="1">Download Summary (PDF)</button>`;
-  }
-
-  function renderInvestigation(inv, payload) {
-    const findings = inv.findings || [];
-    const current = findings.filter((f) => f.recency !== 'historical' && f.scope !== 'fleet_wide');
-    const background = findings.filter((f) => f.recency !== 'historical' && f.scope === 'fleet_wide');
-    const historical = findings.filter((f) => f.recency === 'historical');
+  /* ── A. Diagnostic Overview ─────────────────────────────────────────────── */
+  function renderOverview(inv, payload) {
     const method = (inv.method || {}).summary_generated_by || 'unknown method';
+    const isLlm  = isLlmReport(inv);
     const warnings = [...((payload && payload.warnings) || [])];
     if (payload && payload.matched_by === 'device_serial_number') {
       warnings.push('No investigation exists for this specific upload; showing the latest one for the same device.');
     }
+    const histSev = inv.historical_max_severity && inv.historical_max_severity !== 'none'
+      ? `<div class="ai2-hist-note">Historical events reached ${sevBadge(inv.historical_max_severity)} — not shown in current severity above.</div>`
+      : '';
+    const fallbackBanner = !isLlm
+      ? `<div class="ai2-fallback-banner" role="alert">Rule-based fallback — this report was not generated by the language model.</div>`
+      : '';
+    const warnHtml = warnings.map(w => `<div class="ai2-warning">${esc(w)}</div>`).join('');
+    const summary = esc(inv.executive_summary || 'No summary available.');
     return `
-      <div class="ai-panel">
-        <div class="ai-header">
-          ${sev(inv.overall_severity)}
-          <span class="ai-method">${esc(method)}</span>
-        </div>
-        ${inv.historical_max_severity && inv.historical_max_severity !== 'none' ? `<div class="ai-meta">Current severity shown above; historical events reached ${sev(inv.historical_max_severity)}</div>` : ''}
-        <div class="ai-meta">TSR ${esc(inv.source_tsr)} · collected ${day(inv.tsr_collected_at)} · generated ${day(inv.generated_at)}</div>
-        ${warnings.map((w) => `<div class="ai-warning">${esc(w)}</div>`).join('')}
-        ${renderReport(inv)}
-        ${findings.length ? '' : '<div class="ai-state ai-state-muted">No significant fault evidence found.</div>'}
-        <details class="ai-details"><summary>Supporting evidence and findings</summary>
-        ${section('Current — specific to this server', current, inv)}
-        ${section('Current — background', background, inv, 'seen on nearly all servers; weak evidence alone')}
-        ${section('Historical', historical, inv, 'older than 180 days')}
-        ${(inv.affected_components || []).length ? `<div class="ai-section"><div class="ai-section-title">Affected components</div>
-          <div>${inv.affected_components.map((c) => `<span class="ai-chip mono">${esc(c)}</span>`).join(' ')}</div></div>` : ''}
-        ${(inv.probable_causes || []).length ? `<div class="ai-section ai-suggestions"><div class="ai-section-title">AI suggestions — not verified
-          <span class="ai-hint">possible causes from a local language model; check before acting</span></div>
-          <ul class="ai-steps">${inv.probable_causes.map((c) => `<li><b>${esc(c.finding_id || '')}</b> ${esc(c.cause)}
-            ${c.suggested_check ? `<div class="ai-meta">Suggested check: ${esc(c.suggested_check)}</div>` : ''}
-            <span class="ai-hint">confidence ${esc(c.confidence)} · evidence ${esc((c.evidence_keys || []).join(', '))}</span></li>`).join('')}</ul></div>` : ''}
-        ${(inv.recommended_next_steps || []).length ? `<div class="ai-section"><div class="ai-section-title">Evidence-based checks</div>
-          <ol class="ai-steps">${inv.recommended_next_steps.map((s) => `<li>${esc(s.step)} <span class="ai-hint">${esc((s.evidence_keys || []).join(', '))}</span></li>`).join('')}</ol></div>` : ''}
-        ${(inv.timeline || []).length ? `<details class="ai-section"><summary class="ai-section-title">Timeline (${inv.timeline.length})</summary>
-          <ul class="ai-timeline">${inv.timeline.map((t) => `<li><span class="mono">${esc(t.timestamp)}</span> ${esc(t.event)} <span class="ai-hint">${esc(t.note)} · ${esc(t.evidence_key)}</span></li>`).join('')}</ul></details>` : ''}
-        <details class="ai-section"><summary class="ai-section-title">Limitations &amp; validation</summary>
-          <ul>${(inv.limitations || []).map((l) => `<li>${esc(l)}</li>`).join('')}</ul>
-          <div class="ai-meta">Citations verified: ${esc((inv.citation_validation || {}).keys_valid)} of ${esc((inv.citation_validation || {}).keys_cited_by_model)} ·
-          evidence items: ${esc((inv.method || {}).evidence_items_sent)} from ${esc((inv.method || {}).chunks_in_tsr)} records</div>
-        </details>
-        </details>
-      </div>`;
+<section class="ai2-overview" aria-labelledby="ai2-overview-heading">
+  <div class="ai2-overview-top">
+    <div class="ai2-overview-sev">
+      ${sevBadge(inv.overall_severity)}
+      <span class="ai2-method-badge">${esc(method)}</span>
+    </div>
+    <div class="ai2-overview-meta">
+      <span>TSR collected: <strong>${day(inv.tsr_collected_at) || '—'}</strong></span>
+      <span class="ai2-sep">·</span>
+      <span>Generated: ${day(inv.generated_at) || '—'}</span>
+      <span class="ai2-sep">·</span>
+      <span class="mono ai2-tag-sm">${esc(inv.service_tag || '')}</span>
+    </div>
+  </div>
+  ${histSev}${fallbackBanner}${warnHtml}
+  <div class="ai2-exec-summary">${summary}</div>
+</section>`;
   }
 
+  /* ── B. Key Findings ────────────────────────────────────────────────────── */
+  function renderFindingCard(inv, f, evidenceMap) {
+    const recencyLabel = f.recency === 'historical' ? '🕐 Historical' : (f.recency === 'current' ? '🔴 Current' : '');
+    const scopeLabel   = f.scope === 'fleet_wide' ? 'Fleet-wide background' : 'Server-specific';
+    const tagClass     = f.scope === 'fleet_wide' ? 'ai2-tag-fleet' : 'ai2-tag-server';
+    const histNote     = f.recency === 'historical'
+      ? `<div class="ai2-hist-inline">⚠ HISTORICAL event — not confirmed as currently active.</div>` : '';
+    const evLinks = (f.evidence_keys || []).map(k => {
+      const e = evidenceMap[k];
+      const title = e ? esc(e.message.slice(0, 60)) : esc(k);
+      return `<button class="ai2-ev-ref" data-ev-key="${esc(k)}" title="${title}">${esc(k)}</button>`;
+    }).join('');
+    const compHtml = f.area
+      ? `<span class="ai2-finding-area">${esc(areaLabel(f.area))}</span>` : '';
+    return `
+<div class="ai2-finding-card ai2-sev-border-${(f.severity||'informational').toLowerCase()}" data-finding-id="${esc(f.id||'')}">
+  <div class="ai2-finding-card-header">
+    ${sevBadge(f.severity)}
+    ${compHtml}
+    <span class="ai2-scope-tag ${tagClass}">${scopeLabel}</span>
+    ${recencyLabel ? `<span class="ai2-recency-tag">${recencyLabel}</span>` : ''}
+  </div>
+  <div class="ai2-finding-title">${esc(f.title)}</div>
+  ${histNote}
+  <div class="ai2-finding-desc">${esc(f.description)}</div>
+  ${evLinks ? `<div class="ai2-finding-ev">Evidence: ${evLinks}</div>` : ''}
+</div>`;
+  }
+
+  function renderFindings(inv, evidenceMap) {
+    const findings = inv.findings || [];
+    if (!findings.length) return '';
+    const current    = findings.filter(f => f.recency !== 'historical' && f.scope !== 'fleet_wide');
+    const background = findings.filter(f => f.recency !== 'historical' && f.scope === 'fleet_wide');
+    const historical = findings.filter(f => f.recency === 'historical');
+
+    function group(title, list, hint) {
+      if (!list.length) return '';
+      const hintHtml = hint ? ` <span class="ai2-section-hint">${esc(hint)}</span>` : '';
+      return `<div class="ai2-findings-group">
+        <div class="ai2-group-label">${esc(title)}${hintHtml}</div>
+        ${list.map(f => renderFindingCard(inv, f, evidenceMap)).join('')}
+      </div>`;
+    }
+
+    return `
+<section class="ai2-section" aria-labelledby="ai2-findings-heading">
+  <h2 class="ai2-section-title" id="ai2-findings-heading">Key Findings</h2>
+  ${group('Current — specific to this server', current)}
+  ${group('Current — fleet-wide background', background, 'Seen on nearly all servers; weak evidence for this specific server')}
+  ${group('Historical', historical, 'Older than 180 days — not confirmed as ongoing')}
+</section>`;
+  }
+
+  /* ── C. Recommended Checks ──────────────────────────────────────────────── */
+  function renderChecks(inv) {
+    const steps = inv.recommended_next_steps || [];
+    if (!steps.length) return '';
+    const seen = new Set();
+    const deduped = steps.filter(s => {
+      const key = s.step.trim().toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    const items = deduped.map(s =>
+      `<li class="ai2-check-item">
+        <span class="ai2-check-text">${esc(s.step)}</span>
+        ${(s.evidence_keys || []).length ? `<span class="ai2-check-ev">${(s.evidence_keys).map(k => `<span class="ai2-ev-chip">${esc(k)}</span>`).join('')}</span>` : ''}
+      </li>`
+    ).join('');
+    return `
+<section class="ai2-section" aria-labelledby="ai2-checks-heading">
+  <h2 class="ai2-section-title" id="ai2-checks-heading">Recommended Checks</h2>
+  <ol class="ai2-check-list">${items}</ol>
+</section>`;
+  }
+
+  /* ── D. Supporting Evidence ─────────────────────────────────────────────── */
+  function renderEvidenceItem(e, base, uploadId) {
+    const age = e.last_seen_days_before_tsr_collection != null
+      ? `${e.last_seen_days_before_tsr_collection}d before TSR` : '';
+    const dateRange = e.first_seen
+      ? (e.last_seen && e.last_seen !== e.first_seen ? `${day(e.first_seen)} → ${day(e.last_seen)}` : day(e.first_seen))
+      : '';
+    const fleetPct = e.seen_on_other_servers_pct != null
+      ? `${esc(e.seen_on_other_servers_pct)}% of fleet` : '';
+    const refs = (e.references || []).map(r => `
+      <details class="ai2-ref-detail">
+        <summary class="ai2-ref-summary">
+          <span class="mono">${esc(r.source_file)}</span>
+          <span class="ai2-ref-lines">lines ${esc(r.line_range)}${r.timestamp ? ` · ${esc(r.timestamp.slice(0,19))}` : ''}</span>
+          <button class="ai2-source-btn" data-ai-source="${esc(r.chunk_id)}">View raw</button>
+        </summary>
+        <pre class="ai2-excerpt">${esc(r.excerpt)}</pre>
+        <pre class="ai2-source-body" data-ai-source-body="${esc(r.chunk_id)}" hidden></pre>
+      </details>`).join('');
+    return `
+<div class="ai2-ev-item" id="ai2-ev-${esc(e.key)}">
+  <div class="ai2-ev-header">
+    <span class="ai2-ev-key">${esc(e.key)}</span>
+    <span class="ai2-ev-type">${esc(e.type)}</span>
+    <span class="ai2-ev-occ">${esc(e.occurrences)}×</span>
+    ${dateRange ? `<span class="ai2-ev-date">${dateRange}</span>` : ''}
+    ${age ? `<span class="ai2-ev-age">${esc(age)}</span>` : ''}
+    ${fleetPct ? `<span class="ai2-ev-fleet">${fleetPct}</span>` : ''}
+  </div>
+  <div class="ai2-ev-msg">${esc(e.message)}</div>
+  ${refs}
+</div>`;
+  }
+
+  function renderEvidence(inv, base, uploadId) {
+    const evidence = inv.evidence || [];
+    if (!evidence.length) return '';
+    const findings    = inv.findings || [];
+    const histKeys    = new Set(findings.filter(f => f.recency === 'historical').flatMap(f => f.evidence_keys));
+    const fleetKeys   = new Set(findings.filter(f => f.scope === 'fleet_wide' && f.recency !== 'historical').flatMap(f => f.evidence_keys));
+    const currentEvs  = evidence.filter(e => !histKeys.has(e.key) && !fleetKeys.has(e.key));
+    const fleetEvs    = evidence.filter(e => fleetKeys.has(e.key));
+    const histEvs     = evidence.filter(e => histKeys.has(e.key));
+
+    function evGroup(label, list) {
+      if (!list.length) return '';
+      return `<div class="ai2-ev-group">
+        <div class="ai2-ev-group-label">${esc(label)}</div>
+        ${list.map(e => renderEvidenceItem(e, base, uploadId)).join('')}
+      </div>`;
+    }
+
+    return `
+<details class="ai2-section ai2-collapsible" aria-labelledby="ai2-evidence-heading">
+  <summary class="ai2-section-summary" id="ai2-evidence-heading">Supporting Evidence <span class="ai2-count">(${evidence.length})</span></summary>
+  <div class="ai2-section-body">
+    ${evGroup('Recent & server-specific', currentEvs)}
+    ${evGroup('Fleet-wide background', fleetEvs)}
+    ${evGroup('Historical', histEvs)}
+  </div>
+</details>`;
+  }
+
+  /* ── E. Timeline & Technical Details ────────────────────────────────────── */
+  function renderDetails(inv) {
+    const timeline   = inv.timeline || [];
+    const components = inv.affected_components || [];
+    const limits     = inv.limitations || [];
+    const cv         = inv.citation_validation || {};
+    const method     = inv.method || {};
+
+    const timelineHtml = timeline.length ? `
+<details class="ai2-inner-collapsible">
+  <summary>Timeline (${timeline.length} events)</summary>
+  <ul class="ai2-timeline">
+    ${timeline.map(t => `<li>
+      <span class="ai2-tl-ts mono">${day(t.timestamp)}</span>
+      <span class="ai2-tl-ev">${esc(t.event)}</span>
+      <span class="ai2-tl-note">${esc(t.note || '')} · ${esc(t.evidence_key || '')}</span>
+    </li>`).join('')}
+  </ul>
+</details>` : '';
+
+    const compHtml = components.length ? `
+<div class="ai2-components">
+  <div class="ai2-detail-label">Affected components</div>
+  <div class="ai2-comp-chips">${components.map(c => `<span class="ai2-chip mono">${esc(c)}</span>`).join(' ')}</div>
+</div>` : '';
+
+    const limitsHtml = limits.length ? `
+<div class="ai2-limits">
+  <div class="ai2-detail-label">Limitations</div>
+  <ul class="ai2-limit-list">${limits.map(l => `<li>${esc(l)}</li>`).join('')}</ul>
+</div>` : '';
+
+    const validHtml = `
+<div class="ai2-validation">
+  <div class="ai2-detail-label">Citation validation</div>
+  <div class="ai2-validation-row">
+    <span>Citations verified: <strong>${esc(cv.keys_valid ?? '—')} / ${esc(cv.keys_cited_by_model ?? '—')}</strong></span>
+    <span class="ai2-sep">·</span>
+    <span>Evidence sent: <strong>${esc(method.evidence_items_sent ?? '—')}</strong> from ${esc(method.chunks_in_tsr ?? '—')} records</span>
+  </div>
+</div>`;
+
+    const causesHtml = (inv.probable_causes || []).length ? `
+<details class="ai2-inner-collapsible ai2-suggestions">
+  <summary>AI suggestions — not verified <span class="ai2-hint">possible causes from local language model; check before acting</span></summary>
+  <ul class="ai2-sugg-list">
+    ${inv.probable_causes.map(c => `<li>
+      <div class="ai2-sugg-cause"><strong>${esc(c.finding_id || '')}</strong> ${esc(c.cause)}</div>
+      ${c.suggested_check ? `<div class="ai2-sugg-check">Suggested check: ${esc(c.suggested_check)}</div>` : ''}
+      <div class="ai2-hint">confidence ${esc(c.confidence)} · evidence ${esc((c.evidence_keys || []).join(', '))} · unconfirmed</div>
+    </li>`).join('')}
+  </ul>
+</details>` : '';
+
+    return `
+<details class="ai2-section ai2-collapsible" aria-labelledby="ai2-details-heading">
+  <summary class="ai2-section-summary" id="ai2-details-heading">Timeline &amp; Technical Details</summary>
+  <div class="ai2-section-body">
+    ${compHtml}${timelineHtml}${causesHtml}${limitsHtml}${validHtml}
+  </div>
+</details>`;
+  }
+
+  /* ── Full investigation render ──────────────────────────────────────────── */
+  function renderInvestigation(inv, payload) {
+    const findings    = inv.findings || [];
+    const evidenceMap = Object.fromEntries((inv.evidence || []).map(e => [e.key, e]));
+    const base        = payload && payload._apiBase ? payload._apiBase : '';
+    const uploadId    = payload && payload._uploadId ? payload._uploadId : '';
+
+    return `
+<div class="ai2-panel" role="main" aria-label="AI investigation for ${esc(inv.service_tag || '')}">
+  ${renderOverview(inv, payload)}
+  ${findings.length ? renderFindings(inv, evidenceMap) : '<div class="ai2-state ai2-state-muted" role="status">No significant fault evidence found in this TSR.</div>'}
+  ${renderChecks(inv)}
+  ${renderEvidence(inv, base, uploadId)}
+  ${renderDetails(inv)}
+  <div class="ai2-pdf-row">
+    <button type="button" class="ai2-pdf-btn" data-ai-pdf="1">⬇ Download Summary (PDF)</button>
+  </div>
+</div>`;
+  }
+
+  /* ── helpers ────────────────────────────────────────────────────────────── */
+  function isLlmReport(inv) {
+    return String(((inv && inv.method) || {}).report_source) === 'llm';
+  }
+
+  function areaLabel(area) {
+    const labels = { cpu_reset: 'CPU / Reset', authentication: 'Authentication',
+      management: 'iDRAC Management', network: 'Network', power: 'Power',
+      thermal: 'Thermal', storage: 'Storage', chassis: 'Chassis', other: 'Other' };
+    return labels[area] || String(area).replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+  }
+
+  /* ── PDF ────────────────────────────────────────────────────────────────── */
   function reportPlainText(inv) {
+    // Strip any HTML tags that may appear in model-generated or finding text
+    function stripHtml(str) { return String(str || '').replace(/<[^>]+>/g, ''); }
     const lines = [
-      'WeCare investigation summary',
-      `Service tag: ${inv.service_tag || ''}`,
-      `TSR: ${inv.source_tsr || ''}`,
-      `Collected: ${inv.tsr_collected_at || ''}`,
-      `Method: ${((inv.method || {}).summary_generated_by) || ''}`,
-      `Report source: ${((inv.method || {}).report_source) || ''}`,
+      'WeCare — AI Investigation Summary',
+      `Service tag : ${inv.service_tag || ''}`,
+      `TSR         : ${inv.source_tsr || ''}`,
+      `Collected   : ${inv.tsr_collected_at || ''}`,
+      `Generated   : ${inv.generated_at || ''}`,
+      `Method      : ${(inv.method || {}).summary_generated_by || ''}`,
       '',
     ];
     if (!isLlmReport(inv)) {
-      lines.push('NOTE: Rule-based fallback — this report was not generated by the language model.', '');
+      lines.push('NOTE: Rule-based fallback — not generated by the language model.', '');
     }
-    const pdfOrder = [
-      ['final_report', 'Final Report'],
-      ['initial_insights', 'Initial Insights'],
-      ['change_event_analysis', 'Change Event Analysis'],
-      ['entity_analysis', 'Entity Analysis'],
-    ];
-    for (const [key, title] of pdfOrder) {
-      lines.push(title, sectionText(inv, key) || (!isLlmReport(inv) && key === 'initial_insights' ? String(inv.executive_summary || '') : '(no additional content)'), '');
-    }
-    if ((inv.evidence || []).length) {
-      lines.push('Evidence references');
-      for (const e of inv.evidence) {
-        const refs = (e.references || []).map((r) => `${r.source_file || ''} lines ${r.line_range || ''}`).join('; ');
-        lines.push(`${e.key}: ${e.message || ''} [${refs}]`);
+
+    // A. Overview
+    lines.push('─── Diagnostic Overview ───', stripHtml(inv.executive_summary || ''), '');
+
+    // B. Key findings
+    const findings = inv.findings || [];
+    if (findings.length) {
+      lines.push('─── Key Findings ───');
+      const groups = [
+        ['Current — server-specific', findings.filter(f => f.recency !== 'historical' && f.scope !== 'fleet_wide')],
+        ['Current — fleet-wide background', findings.filter(f => f.recency !== 'historical' && f.scope === 'fleet_wide')],
+        ['Historical (older than 180 days)', findings.filter(f => f.recency === 'historical')],
+      ];
+      for (const [gLabel, gItems] of groups) {
+        if (!gItems.length) continue;
+        lines.push(gLabel + ':');
+        for (const f of gItems) {
+          const hist = f.recency === 'historical' ? ' [HISTORICAL — not confirmed as ongoing]' : '';
+          lines.push(`  [${(f.severity || 'info').toUpperCase()}] ${stripHtml(f.title)}${hist}`);
+          if (f.description) lines.push(`    ${stripHtml(f.description)}`);
+          if (f.evidence_keys && f.evidence_keys.length) lines.push(`    Evidence: ${f.evidence_keys.join(', ')}`);
+          lines.push('');
+        }
       }
     }
+
+    // C. Checks
+    const steps = inv.recommended_next_steps || [];
+    if (steps.length) {
+      lines.push('─── Recommended Checks ───');
+      const seen = new Set();
+      let n = 1;
+      for (const s of steps) {
+        const key = s.step.trim().toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        lines.push(`${n++}. ${stripHtml(s.step)}`);
+        if (s.evidence_keys && s.evidence_keys.length) lines.push(`   Evidence: ${s.evidence_keys.join(', ')}`);
+      }
+      lines.push('');
+    }
+
+    // D. Historical findings report section
+    const rpt = inv.report || {};
+    if (rpt.change_event_analysis || rpt.entity_analysis || rpt.final_report) {
+      lines.push('─── Analysis Details ───');
+      if (rpt.change_event_analysis) lines.push('Change event analysis:', stripHtml(rpt.change_event_analysis), '');
+      if (rpt.entity_analysis) lines.push('Entity analysis:', stripHtml(rpt.entity_analysis), '');
+      if (rpt.final_report) lines.push('Final report:', stripHtml(rpt.final_report), '');
+    }
+
+    // E. Evidence references
+    const evidence = inv.evidence || [];
+    if (evidence.length) {
+      lines.push('─── Evidence References ───');
+      for (const e of evidence) {
+        const refs = (e.references || []).map(r => `${r.source_file || ''} lines ${r.line_range || ''}`).join('; ');
+        lines.push(`${e.key}: ${stripHtml(e.message || '')}`);
+        if (refs) lines.push(`   Source: ${refs}`);
+      }
+      lines.push('');
+    }
+
+    // F. Limitations
+    if ((inv.limitations || []).length) {
+      lines.push('─── Limitations ───');
+      for (const l of inv.limitations) lines.push(`• ${stripHtml(l)}`);
+    }
+
     return lines.join('\n');
   }
 
   function pdfEscape(text) {
-    return String(text).replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+    return String(text)
+      .replace(/\\/g, '\\\\')
+      .replace(/\(/g, '\\(')
+      .replace(/\)/g, '\\)')
+      .replace(/[^\x09\x0A\x0D\x20-\x7E]/g, '?');
   }
 
   function wrapPdfLines(text, width) {
     const out = [];
     for (const raw of String(text).replace(/\r/g, '').split('\n')) {
-      const line = raw.replace(/[^\x09\x20-\x7E]/g, '?');
-      if (!line) { out.push(''); continue; }
-      let rest = line;
+      if (!raw.trim()) { out.push(''); continue; }
+      let rest = raw;
       while (rest.length > width) {
         let cut = rest.lastIndexOf(' ', width);
-        if (cut < width / 2) cut = width;
+        if (cut < Math.floor(width / 2)) cut = width;
         out.push(rest.slice(0, cut));
         rest = rest.slice(cut).trimStart();
       }
-      out.push(rest);
+      if (rest) out.push(rest);
     }
     return out;
   }
 
   function buildInvestigationPdf(inv) {
-    const wrapped = wrapPdfLines(reportPlainText(inv), 92);
-    const linesPerPage = 48;
-    const pages = [];
+    const wrapped      = wrapPdfLines(reportPlainText(inv), 90);
+    const linesPerPage = 50;
+    const pages        = [];
     for (let i = 0; i < wrapped.length; i += linesPerPage) pages.push(wrapped.slice(i, i + linesPerPage));
     if (!pages.length) pages.push(['']);
-    const objects = ['', '<< /Type /Catalog /Pages 2 0 R >>'];
-    const kids = pages.map((_, i) => `${3 + i} 0 R`).join(' ');
+
+    // Minimal valid PDF/1.4
+    const objects  = ['', '<< /Type /Catalog /Pages 2 0 R >>'];
+    const kids     = pages.map((_, i) => `${3 + i} 0 R`).join(' ');
     objects.push(`<< /Type /Pages /Count ${pages.length} /Kids [${kids}] >>`);
     const contentIds = [];
     pages.forEach((pageLines, i) => {
-      const pageId = 3 + i;
+      const pageId    = 3 + i;
       const contentId = 3 + pages.length + i;
       contentIds.push(contentId);
       objects[pageId] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 ${3 + pages.length * 2} 0 R >> >> /Contents ${contentId} 0 R >>`;
-      const cmds = ['BT /F1 11 Tf 50 742 Td 14 TL'];
+      const cmds = ['BT /F1 10 Tf 50 742 Td 13 TL'];
       pageLines.forEach((line, n) => {
         cmds.push(n === 0 ? `(${pdfEscape(line)}) Tj` : `T* (${pdfEscape(line)}) Tj`);
       });
@@ -217,9 +467,10 @@
       const stream = cmds.join('\n');
       objects[contentId] = `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`;
     });
-    const fontId = 3 + pages.length * 2;
+    const fontId   = 3 + pages.length * 2;
     objects[fontId] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>';
-    let pdf = '%PDF-1.4\n';
+
+    let pdf     = '%PDF-1.4\n';
     const offsets = [0];
     for (let i = 1; i <= fontId; i++) {
       offsets[i] = pdf.length;
@@ -233,44 +484,50 @@
   }
 
   function downloadInvestigationPdf(inv, uploadId) {
-    const pdf = buildInvestigationPdf(inv);
+    const pdf  = buildInvestigationPdf(inv);
     const blob = new Blob([pdf], { type: 'application/pdf' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
+    const url  = URL.createObjectURL(blob);
+    const a    = document.createElement('a');
+    a.href     = url;
     a.download = `wecare-investigation-${uploadId || inv.service_tag || 'report'}.pdf`;
     a.click();
     URL.revokeObjectURL(url);
   }
 
-  /** Loads, renders and (while processing) polls the investigation for one upload. */
+  /* ── loader (called by dashboard.html) ─────────────────────────────────── */
   function load(container, upload, apiBase) {
     container.dataset.uploadId = upload.upload_id;
-    const base = `${apiBase}/api/uploads/${encodeURIComponent(upload.upload_id)}`;
+    const base       = `${apiBase}/api/uploads/${encodeURIComponent(upload.upload_id)}`;
     const stillShown = () => container.isConnected && container.dataset.uploadId === upload.upload_id;
-    let lastInvestigation = null;
+    let lastInv      = null;
 
     async function refresh() {
       if (!stillShown()) return;
       let payload;
       try {
         const res = await fetch(`${base}/investigation`);
-        payload = res.ok ? await res.json() : { status: 'failed', error: { message: `HTTP ${res.status}` } };
+        payload   = res.ok ? await res.json() : { status: 'failed', error: { message: `HTTP ${res.status}` } };
       } catch (e) {
         payload = { status: 'ai_unavailable' };
       }
       if (!stillShown()) return;
-      lastInvestigation = payload && payload.investigation ? payload.investigation : null;
+      if (payload && payload.investigation) {
+        payload._apiBase  = apiBase;
+        payload._uploadId = upload.upload_id;
+      }
+      lastInv           = payload && payload.investigation ? payload.investigation : null;
       container.innerHTML = renderState(payload);
-      if (PROCESSING.includes(payload.status) || payload.status === 'scan_pending') setTimeout(refresh, 4000);
+      if (PROCESSING.includes(payload.status) || payload.status === 'scan_pending') {
+        setTimeout(refresh, 4000);
+      }
     }
 
     container.onclick = async (event) => {
+      // PDF download
       const pdfBtn = event.target.closest('[data-ai-pdf]');
-      if (pdfBtn && lastInvestigation) {
-        downloadInvestigationPdf(lastInvestigation, upload.upload_id);
-        return;
-      }
+      if (pdfBtn && lastInv) { downloadInvestigationPdf(lastInv, upload.upload_id); return; }
+
+      // Retry
       const retry = event.target.closest('[data-ai-retry]');
       if (retry) {
         container.innerHTML = renderState({ status: 'queued' });
@@ -278,17 +535,36 @@
         setTimeout(refresh, 1500);
         return;
       }
-      const btn = event.target.closest('[data-ai-source]');
-      if (!btn) return;
-      const id = btn.getAttribute('data-ai-source');
-      const body = btn.parentElement.querySelector('[data-ai-source-body]');
+
+      // Evidence key badge → scroll to evidence item
+      const evRef = event.target.closest('[data-ev-key]');
+      if (evRef) {
+        const key     = evRef.getAttribute('data-ev-key');
+        const target  = container.querySelector(`#ai2-ev-${CSS.escape(key)}`);
+        if (target) {
+          const details = target.closest('details');
+          if (details) details.open = true;
+          target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          target.classList.add('ai2-ev-highlight');
+          setTimeout(() => target.classList.remove('ai2-ev-highlight'), 1800);
+        }
+        return;
+      }
+
+      // View raw source
+      const srcBtn = event.target.closest('[data-ai-source]');
+      if (!srcBtn) return;
+      const id   = srcBtn.getAttribute('data-ai-source');
+      const body = srcBtn.closest('.ai2-ref-detail').querySelector('[data-ai-source-body]');
       if (!body.hidden) { body.hidden = true; return; }
-      body.hidden = false;
-      body.textContent = 'Loading source…';
+      body.hidden   = false;
+      body.textContent = 'Loading…';
       try {
-        const res = await fetch(`${base}/evidence/${encodeURIComponent(id)}`);
+        const res  = await fetch(`${base}/evidence/${encodeURIComponent(id)}`);
         const data = await res.json();
-        body.textContent = res.ok ? `${data.file} (lines ${data.line_range})\n\n${data.content}` : (data.error || 'Not available');
+        body.textContent = res.ok
+          ? `${data.file} (lines ${data.line_range})\n\n${data.content}`
+          : (data.error || 'Not available');
       } catch (e) {
         body.textContent = 'Could not load the source record.';
       }
@@ -298,8 +574,17 @@
     refresh();
   }
 
-  const api = { load, renderState, renderInvestigation, escapeHtml: esc,
-    buildInvestigationPdf, reportPlainText, downloadInvestigationPdf };
+  /* ── public API ─────────────────────────────────────────────────────────── */
+  const api = {
+    load,
+    renderState,
+    renderInvestigation,
+    escapeHtml: esc,
+    buildInvestigationPdf,
+    reportPlainText,
+    downloadInvestigationPdf,
+  };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.AIInvestigation = api;
+
 })(typeof window !== 'undefined' ? window : globalThis);
