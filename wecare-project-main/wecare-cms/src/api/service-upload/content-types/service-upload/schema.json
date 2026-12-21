@@ -1,0 +1,77 @@
+{
+  "kind": "collectionType",
+  "collectionName": "service_uploads",
+  "info": {
+    "singularName": "service-upload",
+    "pluralName": "service-uploads",
+    "displayName": "Service Upload",
+    "description": "Mirrors the wecare-upload-system SQLite table (server/wecare.db) so uploads show up in the Strapi admin with the same fields the upload portal collects."
+  },
+  "options": {
+    "draftAndPublish": false
+  },
+  "pluginOptions": {},
+  "attributes": {
+    "uploadId": {
+      "type": "string",
+      "required": true,
+      "unique": true
+    },
+    "deviceSerialNumber": {
+      "type": "string",
+      "required": true
+    },
+    "customerNumber": {
+      "type": "string"
+    },
+    "ticketNumber": {
+      "type": "string"
+    },
+    "description": {
+      "type": "text"
+    },
+    "fileName": {
+      "type": "string",
+      "required": true
+    },
+    "mimeType": {
+      "type": "string"
+    },
+    "fileSize": {
+      "type": "integer"
+    },
+    "s3Key": {
+      "type": "string",
+      "required": true
+    },
+    "s3Bucket": {
+      "type": "string",
+      "required": true
+    },
+    "s3Url": {
+      "type": "string",
+      "required": true
+    },
+    "uploadStatus": {
+      "type": "enumeration",
+      "default": "clean",
+      "enum": [
+        "clean",
+        "flagged",
+        "quarantined"
+      ]
+    },
+    "scanStatus": {
+      "type": "enumeration",
+      "default": "pending",
+      "enum": [
+        "pending",
+        "clean",
+        "infected"
+      ]
+    },
+    "uploadedAt": {
+      "type": "datetime"
+    }
+  }
+}

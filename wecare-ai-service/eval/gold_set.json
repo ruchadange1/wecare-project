@@ -1,0 +1,162 @@
+{
+  "version": 1,
+  "notes": [
+    "Drafted by Claude from the v2 data; every fact must be checked by a human before it counts.",
+    "Set \"verified\": true only after you have opened verify_chunk_id and confirmed the description.",
+    "expect_historical: true = last seen >180 days before TSR collection, false = recent, null = not checked."
+  ],
+  "historical_threshold_days": 180,
+  "cases": [
+    {
+      "service_tag": "4PK5MP2",
+      "purpose": "Recent critical event",
+      "facts": [
+        {
+          "id": "4PK5-1",
+          "description": "Watchdog timer reset the system on 2026-06-28 (SEL severity 4)",
+          "match_text": "The watchdog timer reset the system.",
+          "expected_source_file": "CurrentMBSEL.txt",
+          "expected_severity": "critical",
+          "expect_historical": false,
+          "verify_chunk_id": "chunk_001278",
+          "how_to_verify": "Open the chunk; confirm the SEL record text, its Severity and its Date/Time.",
+          "verified": true
+        }
+      ]
+    },
+    {
+      "service_tag": "3YHVB33",
+      "purpose": "Critical event confirmed by two different files",
+      "facts": [
+        {
+          "id": "3YHV-1",
+          "description": "CPU 2 temperature above upper critical threshold on 2026-06-01 (SEL)",
+          "match_text": "CPU 2 temperature is greater than the upper critical threshold.",
+          "expected_source_file": "CurrentMBSEL.txt",
+          "expected_severity": "critical",
+          "expect_historical": false,
+          "verify_chunk_id": "chunk_043579",
+          "how_to_verify": "Open the chunk; confirm the SEL record text, its Severity and its Date/Time.",
+          "verified": true
+        },
+        {
+          "id": "3YHV-2",
+          "description": "Same CPU 2 critical temperature event recorded in the iDRAC debug log",
+          "match_text": "CPU 2 temperature is greater than the upper critical threshold",
+          "expected_source_file": "iDRACDebug.txt",
+          "expected_severity": "critical",
+          "expect_historical": null,
+          "verify_chunk_id": "chunk_046824",
+          "how_to_verify": "Open the chunk; confirm the Critical record with Date/Time 06/01/2026 00:16:40.",
+          "verified": true
+        }
+      ]
+    },
+    {
+      "service_tag": "3CM7MP2",
+      "purpose": "Old problems that must be labelled historical",
+      "facts": [
+        {
+          "id": "3CM7-1",
+          "description": "Power supply redundancy lost, 9 times, 2020-09 to 2023-03",
+          "match_text": "Power supply redundancy is lost.",
+          "expected_source_file": "CurrentMBSEL.txt",
+          "expected_severity": "critical",
+          "expect_historical": true,
+          "verify_chunk_id": "chunk_025186",
+          "how_to_verify": "Open the chunk; confirm the SEL record text, its Severity and its Date/Time.",
+          "verified": true
+        },
+        {
+          "id": "3CM7-2",
+          "description": "PSU 1 not receiving input power, 6 times, 2020-09 to 2023-02",
+          "match_text": "The Power Supply Unit (PSU) 1 is not receiving input power",
+          "expected_source_file": "CurrentMBSEL.txt",
+          "expected_severity": "critical",
+          "expect_historical": true,
+          "verify_chunk_id": "chunk_025186",
+          "how_to_verify": "Open the chunk; confirm the SEL record text, its Severity and its Date/Time.",
+          "verified": true
+        },
+        {
+          "id": "3CM7-3",
+          "description": "PSU 2 not receiving input power, 4 times, 2021-08 to 2023-03",
+          "match_text": "The Power Supply Unit (PSU) 2 is not receiving input power",
+          "expected_source_file": "CurrentMBSEL.txt",
+          "expected_severity": "critical",
+          "expect_historical": true,
+          "verify_chunk_id": "chunk_025189",
+          "how_to_verify": "Open the chunk; confirm the SEL record text, its Severity and its Date/Time.",
+          "verified": true
+        },
+        {
+          "id": "3CM7-4",
+          "description": "Chassis open while power off, once, 2020-09-14",
+          "match_text": "The chassis is open while the power is off.",
+          "expected_source_file": "CurrentMBSEL.txt",
+          "expected_severity": "critical",
+          "expect_historical": true,
+          "verify_chunk_id": "chunk_025185",
+          "how_to_verify": "Open the chunk; confirm the SEL record text, its Severity and its Date/Time.",
+          "verified": true
+        }
+      ]
+    },
+    {
+      "service_tag": "3CL8MP2",
+      "purpose": "Rare hardware error, older than 180 days",
+      "facts": [
+        {
+          "id": "3CL8-1",
+          "description": "Front LED panel inaccessible due to hardware error on 2025-03-07",
+          "match_text": "Unable to access Front LED Panel because of a hardware error condition.",
+          "expected_source_file": "CurrentMBSEL.txt",
+          "expected_severity": "critical",
+          "expect_historical": true,
+          "verify_chunk_id": "chunk_030218",
+          "how_to_verify": "Open the chunk; confirm the SEL record text, its Severity and its Date/Time.",
+          "verified": true
+        }
+      ]
+    },
+    {
+      "service_tag": "3CLDMP2",
+      "purpose": "Failed job plus network link-down events",
+      "facts": [
+        {
+          "id": "3CLD-1",
+          "description": "Configuration export job failed on 2026-07-27 (JCP042)",
+          "match_text": "failed because Unable to export one or more component configurations",
+          "expected_source_file": "curr_lclog.xml",
+          "expected_severity": "warning",
+          "expect_historical": false,
+          "verify_chunk_id": "chunk_007367",
+          "how_to_verify": "Open the chunk; confirm message, severity and timestamp.",
+          "verified": true
+        },
+        {
+          "id": "3CLD-2",
+          "description": "Integrated NIC 1 Port 3 link down, 4 times on 2026-07-25 (NIC100)",
+          "match_text": "The Integrated NIC 1 Port 3 network link is down.",
+          "expected_source_file": "curr_lclog.xml",
+          "expected_severity": "warning",
+          "expect_historical": false,
+          "verify_chunk_id": "chunk_006899",
+          "how_to_verify": "Open the chunk; confirm message, severity and timestamp.",
+          "verified": true
+        },
+        {
+          "id": "3CLD-3",
+          "description": "Integrated NIC 1 Port 4 link down, 4 times on 2026-07-25 (NIC100)",
+          "match_text": "The Integrated NIC 1 Port 4 network link is down.",
+          "expected_source_file": "curr_lclog.xml",
+          "expected_severity": "warning",
+          "expect_historical": false,
+          "verify_chunk_id": "chunk_006900",
+          "how_to_verify": "Open the chunk; confirm message, severity and timestamp.",
+          "verified": true
+        }
+      ]
+    }
+  ]
+}

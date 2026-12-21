@@ -1,0 +1,229 @@
+{
+ "status": "completed",
+ "warnings": [
+  "test warning"
+ ],
+ "investigation": {
+  "schema_version": "1.0",
+  "investigation_id": "fac0a3ea-e878-4217-a897-4549ab51c6d9",
+  "generated_at": "2026-10-01T20:09:34+00:00",
+  "service_tag": "ZZZ9999",
+  "source_tsr": "TSR20260731160128_ZZZ9999.pl.zip",
+  "tsr_collected_at": "2026-07-31T16:01:28",
+  "ticket_number": null,
+  "upload_id": null,
+  "status": "findings_identified",
+  "overall_severity": "critical",
+  "executive_summary": "Specific to this server: CRITICAL The watchdog timer reset the system; WARNING The Integrated NIC 1 Port 3 network link is down. Historical only (older than 180 days): WARNING iDRAC service 'raidpop' crashed and left a core dump file.",
+  "findings": [
+   {
+    "id": "F1",
+    "title": "CPU / reset: The watchdog timer reset the system.",
+    "area": "cpu_reset",
+    "severity": "critical",
+    "confidence": "medium",
+    "description": "Observed once on 2026-06-28.",
+    "evidence_keys": [
+     "E01"
+    ],
+    "recency": "current",
+    "scope": "this_server"
+   },
+   {
+    "id": "F2",
+    "title": "Network: The Integrated NIC 1 Port 3 network link is down.",
+    "area": "network",
+    "severity": "warning",
+    "confidence": "medium",
+    "description": "Observed 4 times on 2026-07-25.",
+    "evidence_keys": [
+     "E02"
+    ],
+    "recency": "current",
+    "scope": "this_server"
+   },
+   {
+    "id": "F3",
+    "title": "iDRAC management (historical): iDRAC service 'raidpop' crashed and left a core dump file",
+    "area": "management",
+    "severity": "warning",
+    "confidence": "low",
+    "description": "Observed once on 2024-12-19. Last seen 589 days before the TSR was collected; no recent occurrence.",
+    "evidence_keys": [
+     "E03"
+    ],
+    "recency": "historical",
+    "scope": "this_server"
+   },
+   {
+    "id": "F9",
+    "title": "iDRAC management: <script>alert(1)</script> background",
+    "area": "management",
+    "severity": "warning",
+    "confidence": "low",
+    "description": "Seen on nearly all servers.",
+    "evidence_keys": [],
+    "recency": "current",
+    "scope": "fleet_wide"
+   }
+  ],
+  "probable_causes": [],
+  "recommended_next_steps": [
+   {
+    "step": "Correlate the reset time with OS logs and other events at the same time to find the trigger.",
+    "evidence_keys": [
+     "E01"
+    ]
+   },
+   {
+    "step": "Check cabling and switch-side port status for the reported NIC ports at the listed times.",
+    "evidence_keys": [
+     "E02"
+    ]
+   },
+   {
+    "step": "Confirm the earlier idrac management problem was resolved (no occurrences in the last 180 days).",
+    "evidence_keys": [
+     "E03"
+    ]
+   }
+  ],
+  "timeline": [
+   {
+    "timestamp": "2024-12-19",
+    "event": "iDRAC service 'raidpop' crashed and left a core dump file",
+    "evidence_key": "E03",
+    "note": "first occurrence"
+   },
+   {
+    "timestamp": "2026-06-28T18:21:42",
+    "event": "The watchdog timer reset the system.",
+    "evidence_key": "E01",
+    "note": "first occurrence"
+   },
+   {
+    "timestamp": "2026-07-25T20:27:30-0500",
+    "event": "The Integrated NIC 1 Port 3 network link is down.",
+    "evidence_key": "E02",
+    "note": "first occurrence"
+   }
+  ],
+  "affected_components": [
+   "NIC.Integrated.1-3-1",
+   "raidpop"
+  ],
+  "evidence": [
+   {
+    "key": "E01",
+    "type": "sel_record",
+    "severity": "critical",
+    "area": "cpu_reset",
+    "component": null,
+    "message_id": null,
+    "message": "The watchdog timer reset the system.",
+    "occurrences": 1,
+    "first_seen": "2026-06-28T18:21:42",
+    "last_seen": "2026-06-28T18:21:42",
+    "seen_on_other_servers_pct": 0,
+    "last_seen_days_before_tsr_collection": 32,
+    "references": [
+     {
+      "chunk_id": "TSR20260731160128_ZZZ9999__chunk_000004",
+      "stable_ref": "TSR20260731160128_ZZZ9999.pl.zip::tsr/hardware/CurrentMBSEL/CurrentMBSEL.txt::1-10",
+      "source_tsr": "TSR20260731160128_ZZZ9999.pl.zip",
+      "source_file": "tsr/hardware/CurrentMBSEL/CurrentMBSEL.txt",
+      "line_range": "1-10",
+      "timestamp": "2026-06-28T18:21:42",
+      "message_id": null,
+      "severity": null,
+      "excerpt": "Record : 2\nDate/Time : Sun Jun 28 2026 18:21:42\nSeverity : 4\nDescription : The watchdog timer reset the system."
+     }
+    ]
+   },
+   {
+    "key": "E02",
+    "type": "lifecycle_event",
+    "severity": "warning",
+    "area": "network",
+    "component": "NIC.Integrated.1-3-1",
+    "message_id": "NIC100",
+    "message": "The Integrated NIC 1 Port 3 network link is down.",
+    "occurrences": 4,
+    "first_seen": "2026-07-25T20:27:30-0500",
+    "last_seen": "2026-07-25T20:27:30-0500",
+    "seen_on_other_servers_pct": 0,
+    "last_seen_days_before_tsr_collection": 5,
+    "references": [
+     {
+      "chunk_id": "TSR20260731160128_ZZZ9999__chunk_000001",
+      "stable_ref": "TSR20260731160128_ZZZ9999.pl.zip::tsr/hardware/sysinfo/lcfiles/curr_lclog.xml::3-8",
+      "source_tsr": "TSR20260731160128_ZZZ9999.pl.zip",
+      "source_file": "tsr/hardware/sysinfo/lcfiles/curr_lclog.xml",
+      "line_range": "3-8",
+      "timestamp": "2026-07-25T20:27:30-0500",
+      "message_id": "NIC100",
+      "severity": "Warning",
+      "excerpt": "The Integrated NIC 1 Port 3 network link is down."
+     }
+    ]
+   },
+   {
+    "key": "E03",
+    "type": "crash_dump",
+    "severity": "warning",
+    "area": "management",
+    "component": "raidpop",
+    "message_id": null,
+    "message": "iDRAC service 'raidpop' crashed and left a core dump file",
+    "occurrences": 1,
+    "first_seen": "2024-12-19",
+    "last_seen": "2024-12-19",
+    "seen_on_other_servers_pct": 0,
+    "last_seen_days_before_tsr_collection": 589,
+    "references": [
+     {
+      "chunk_id": "TSR20260731160128_ZZZ9999__chunk_000005",
+      "stable_ref": "TSR20260731160128_ZZZ9999.pl.zip::tsr/hardware/idracstateinfo/iDRACStateInfo.txt::1-4",
+      "source_tsr": "TSR20260731160128_ZZZ9999.pl.zip",
+      "source_file": "tsr/hardware/idracstateinfo/iDRACStateInfo.txt",
+      "line_range": "1-4",
+      "timestamp": null,
+      "message_id": null,
+      "severity": null,
+      "excerpt": "3336 -rwxrwxr-x 1 root backup 3414235 Dec 19  2024 core.6.10.03.30.20.raidpop.199.gz"
+     }
+    ]
+   }
+  ],
+  "limitations": [
+   "Rule-based summary: findings group and describe the evidence; no causal interpretation was performed.",
+   "SEL record times carry no timezone; lifecycle-log times do. Timeline order across the two sources is approximate to within a few hours."
+  ],
+  "method": {
+   "summary_generated_by": "Rule-based analysis (no LLM)",
+   "llm_provider": "extractive",
+   "model": "rule-based",
+   "llm_error": null,
+   "redaction_applied": false,
+   "chunks_in_tsr": 5,
+   "evidence_items_built": 5,
+   "evidence_items_sent": 4,
+   "routine_events_excluded": {
+    "USR0030": 1
+   },
+   "duration_seconds": 0.0
+  },
+  "citation_validation": {
+   "keys_cited_by_model": 6,
+   "keys_valid": 6,
+   "model_citation_validity": 1.0,
+   "invalid_keys_removed": [],
+   "chunks_checked": 3,
+   "chunks_rejected": [],
+   "items_dropped_for_no_valid_evidence": [],
+   "severity_capped_to_evidence": [],
+   "final_citation_validity": 1.0
+  },
+  "historical_max_severity": "warning"
+ }
+}

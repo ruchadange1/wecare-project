@@ -1,0 +1,1224 @@
+diff -ruN -x .env.example -x node_modules orig/RUN_LOCAL.md new/RUN_LOCAL.md
+--- a/RUN_LOCAL.md	1970-01-01 00:00:00.000000000 +0000
++++ b/RUN_LOCAL.md	2026-10-06 08:31:15.276017664 +0000
+@@ -0,0 +1,37 @@
++# Run the whole WeCare flow on one laptop (no AWS needed)
++
++Flow: upload page -> backend (local storage instead of S3) -> security-scan step -> AI service
++(parse + investigate) -> dashboard drawer "AI investigation (automatic)".
++
++`STORAGE_MODE=local` is a development/demo switch. With `STORAGE_MODE=s3` (the default) the backend
++uses S3 exactly as before, which is what the final company demo should use once a bucket is available.
++
++## Setup (once)
++1. **AI service ready** (`C:\Teqsys\wecare-ai-service`, venv active): `python -m pytest -q` passes, and
++   `data\normalized_chunks.jsonl` exists. For fast results use `python -m tools.set_env LLM_PROVIDER=extractive`;
++   for the LLM demo use `LLM_PROVIDER=ollama` (Ollama running).
++2. **Apply the patch**: copy the contents of `files\` over `wecare-upload-system\` (see INTEGRATION.md).
++3. **Backend packages**: `cd server`, `npm install`, `npm test` (expect 16 pass).
++4. **Backend `.env`** (in `server\`, run each line):
++   ```
++   copy .env.example .env
++   python C:\Teqsys\wecare-ai-service\tools\set_env.py STORAGE_MODE=local MAX_FILE_SIZE_MB=50 CORS_ORIGIN=http://localhost:5500 AI_SERVICE_URL=http://127.0.0.1:8000
++   $k = (Select-String -Path C:\Teqsys\wecare-ai-service\.env -Pattern '^AI_SERVICE_API_KEY=(.+)$').Matches[0].Groups[1].Value
++   (Get-Content .env) -replace '^AI_SERVICE_API_KEY=.*', "AI_SERVICE_API_KEY=$k" | Set-Content .env
++   ```
++   The key is copied across without being printed.
++
++## Run
++From `wecare-upload-system`: `.\run-local.ps1` (or start the three commands inside it by hand).
++
++## Live test
++1. Upload page: Device Serial = the TSR's service tag (e.g. `2YHVB33` for `TSR20260731220417_2YHVB33.pl.zip`),
++   optional ticket number, choose the TSR zip, upload.
++2. Dashboard: open the row. The "AI investigation (automatic)" row goes from "Waiting for the security scan"
++   to "Investigating automatically..." to the summary.
++3. Check the pass/fail list in the AI service's `docs\DEMO_SCRIPT.md`.
++
++## Notes
++- Uploaded files are stored in `server\local-uploads\` (customer data: git-ignored, never share it).
++- Download links are disabled in local mode; the AI service receives the file directly.
++- A TSR whose service tag is already loaded is recognised as a duplicate (the existing data is re-investigated).
+diff -ruN -x .env.example -x node_modules orig/public/ai-investigation.js new/public/ai-investigation.js
+--- a/public/ai-investigation.js	1970-01-01 00:00:00.000000000 +0000
++++ b/public/ai-investigation.js	2026-10-02 13:08:43.099930086 +0000
+@@ -0,0 +1,167 @@
++/**
++ * AI Investigation panel for the dashboard drawer.
++ * Shows the automatic investigation of a TSR upload: no question is typed.
++ * All text from the API is HTML-escaped before display.
++ */
++(function (root) {
++  const PROCESSING = ['queued', 'downloading', 'validating', 'parsing', 'investigating'];
++  const SEV_CLASS = { critical: 'ai-sev-critical', warning: 'ai-sev-warning', informational: 'ai-sev-info', none: 'ai-sev-none' };
++
++  function esc(v) {
++    return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
++  }
++  const sev = (s) => `<span class="ai-sev ${SEV_CLASS[s] || 'ai-sev-info'}">${esc(s || 'unknown')}</span>`;
++  const day = (t) => (t ? esc(String(t).slice(0, 10)) : '');
++
++  function message(kind, text, retry) {
++    return `<div class="ai-state ai-state-${kind}">${esc(text)}${retry ? ' <button class="ai-retry" data-ai-retry="1">Retry</button>' : ''}</div>`;
++  }
++
++  function renderState(payload) {
++    const s = payload && payload.status;
++    if (!payload) return message('loading', 'Loading AI investigation…');
++    if (s === 'not_applicable') return message('muted', payload.message || 'AI investigation applies to TSR bundles only.');
++    if (s === 'scan_pending') return message('loading', 'Waiting for the security scan to finish…');
++    if (s === 'ai_unavailable') return message('error', 'The AI service is not reachable right now.', true);
++    if (s === 'not_started') return message('muted', 'No AI investigation exists for this upload yet.', true);
++    if (PROCESSING.includes(s)) return message('loading', `Investigating automatically… (${s})`);
++    if (s === 'failed') {
++      const err = payload.error || {};
++      return message('error', `Investigation failed: ${err.message || 'unknown error'}${err.code ? ` [${err.code}]` : ''}`, true);
++    }
++    if (s === 'completed' && payload.investigation) return renderInvestigation(payload.investigation, payload);
++    return message('error', 'Unexpected response from the AI service.');
++  }
++
++  function renderEvidence(inv, keys) {
++    const byKey = Object.fromEntries((inv.evidence || []).map((e) => [e.key, e]));
++    return keys.map((k) => byKey[k]).filter(Boolean).map((e) => `
++      <div class="ai-evidence">
++        <div class="ai-evidence-head">${esc(e.key)} · ${esc(e.type)} · ${esc(e.occurrences)}×
++          ${e.first_seen ? ` · ${day(e.first_seen)}${e.last_seen && e.last_seen !== e.first_seen ? ` → ${day(e.last_seen)}` : ''}` : ''}
++          ${e.seen_on_other_servers_pct != null ? ` · on ${esc(e.seen_on_other_servers_pct)}% of other servers` : ''}</div>
++        <div class="ai-evidence-msg">${esc(e.message)}</div>
++        ${(e.references || []).map((r) => `
++          <div class="ai-ref">
++            <div class="ai-ref-meta mono">${esc(r.source_file)} · lines ${esc(r.line_range)}${r.timestamp ? ` · ${esc(r.timestamp)}` : ''}</div>
++            <pre class="ai-excerpt">${esc(r.excerpt)}</pre>
++            <button class="ai-source" data-ai-source="${esc(r.chunk_id)}">View source (${esc(r.chunk_id)})</button>
++            <pre class="ai-source-body" data-ai-source-body="${esc(r.chunk_id)}" hidden></pre>
++          </div>`).join('')}
++      </div>`).join('');
++  }
++
++  function renderFinding(inv, f) {
++    const llmMode = String(((inv.method || {}).summary_generated_by) || '').startsWith('LLM');
++    return `
++      <details class="ai-finding">
++        <summary>${sev(f.severity)} <span class="ai-finding-title">${esc(f.title)}</span>${f.source === 'rules' && llmMode ? ' <span class="ai-tag">added by rule check</span>' : ''}</summary>
++        <div class="ai-finding-body">
++          <div>${esc(f.description)}</div>
++          <div class="ai-meta">Confidence: <b>${esc(f.confidence)}</b> · ${esc(f.recency)} · ${f.scope === 'fleet_wide' ? 'seen on nearly all servers' : 'specific to this server'} · evidence ${esc((f.evidence_keys || []).join(', '))}</div>
++          ${renderEvidence(inv, f.evidence_keys || [])}
++        </div>
++      </details>`;
++  }
++
++  function section(title, findings, inv, hint) {
++    if (!findings.length) return '';
++    return `<div class="ai-section"><div class="ai-section-title">${esc(title)}${hint ? ` <span class="ai-hint">${esc(hint)}</span>` : ''}</div>
++      ${findings.map((f) => renderFinding(inv, f)).join('')}</div>`;
++  }
++
++  function renderInvestigation(inv, payload) {
++    const findings = inv.findings || [];
++    const current = findings.filter((f) => f.recency !== 'historical' && f.scope !== 'fleet_wide');
++    const background = findings.filter((f) => f.recency !== 'historical' && f.scope === 'fleet_wide');
++    const historical = findings.filter((f) => f.recency === 'historical');
++    const method = (inv.method || {}).summary_generated_by || 'unknown method';
++    const warnings = [...((payload && payload.warnings) || [])];
++    if (payload && payload.matched_by === 'device_serial_number') {
++      warnings.push('No investigation exists for this specific upload; showing the latest one for the same device.');
++    }
++    return `
++      <div class="ai-panel">
++        <div class="ai-header">
++          ${sev(inv.overall_severity)}
++          <span class="ai-method">${esc(method)}</span>
++        </div>
++        ${inv.historical_max_severity && inv.historical_max_severity !== 'none' ? `<div class="ai-meta">Current severity shown above; historical events reached ${sev(inv.historical_max_severity)}</div>` : ''}
++        <div class="ai-meta">TSR ${esc(inv.source_tsr)} · collected ${day(inv.tsr_collected_at)} · generated ${day(inv.generated_at)}</div>
++        ${warnings.map((w) => `<div class="ai-warning">${esc(w)}</div>`).join('')}
++        <div class="ai-summary">${esc(inv.executive_summary)}</div>
++        ${findings.length ? '' : '<div class="ai-state ai-state-muted">No significant fault evidence found.</div>'}
++        ${section('Current — specific to this server', current, inv)}
++        ${section('Current — background', background, inv, 'seen on nearly all servers; weak evidence alone')}
++        ${section('Historical', historical, inv, 'older than 180 days')}
++        ${(inv.affected_components || []).length ? `<div class="ai-section"><div class="ai-section-title">Affected components</div>
++          <div>${inv.affected_components.map((c) => `<span class="ai-chip mono">${esc(c)}</span>`).join(' ')}</div></div>` : ''}
++        ${(inv.probable_causes || []).length ? `<div class="ai-section ai-suggestions"><div class="ai-section-title">AI suggestions — not verified
++          <span class="ai-hint">possible causes from a local language model; check before acting</span></div>
++          <ul class="ai-steps">${inv.probable_causes.map((c) => `<li><b>${esc(c.finding_id || '')}</b> ${esc(c.cause)}
++            ${c.suggested_check ? `<div class="ai-meta">Suggested check: ${esc(c.suggested_check)}</div>` : ''}
++            <span class="ai-hint">confidence ${esc(c.confidence)} · evidence ${esc((c.evidence_keys || []).join(', '))}</span></li>`).join('')}</ul></div>` : ''}
++        ${(inv.recommended_next_steps || []).length ? `<div class="ai-section"><div class="ai-section-title">Recommended next steps</div>
++          <ol class="ai-steps">${inv.recommended_next_steps.map((s) => `<li>${esc(s.step)} <span class="ai-hint">${esc((s.evidence_keys || []).join(', '))}</span></li>`).join('')}</ol></div>` : ''}
++        ${(inv.timeline || []).length ? `<details class="ai-section"><summary class="ai-section-title">Timeline (${inv.timeline.length})</summary>
++          <ul class="ai-timeline">${inv.timeline.map((t) => `<li><span class="mono">${esc(t.timestamp)}</span> ${esc(t.event)} <span class="ai-hint">${esc(t.note)} · ${esc(t.evidence_key)}</span></li>`).join('')}</ul></details>` : ''}
++        <details class="ai-section"><summary class="ai-section-title">Limitations &amp; validation</summary>
++          <ul>${(inv.limitations || []).map((l) => `<li>${esc(l)}</li>`).join('')}</ul>
++          <div class="ai-meta">Citations verified: ${esc((inv.citation_validation || {}).keys_valid)} of ${esc((inv.citation_validation || {}).keys_cited_by_model)} ·
++          evidence items: ${esc((inv.method || {}).evidence_items_sent)} from ${esc((inv.method || {}).chunks_in_tsr)} records</div>
++        </details>
++      </div>`;
++  }
++
++  /** Loads, renders and (while processing) polls the investigation for one upload. */
++  function load(container, upload, apiBase) {
++    container.dataset.uploadId = upload.upload_id;
++    const base = `${apiBase}/api/uploads/${encodeURIComponent(upload.upload_id)}`;
++    const stillShown = () => container.isConnected && container.dataset.uploadId === upload.upload_id;
++
++    async function refresh() {
++      if (!stillShown()) return;
++      let payload;
++      try {
++        const res = await fetch(`${base}/investigation`);
++        payload = res.ok ? await res.json() : { status: 'failed', error: { message: `HTTP ${res.status}` } };
++      } catch (e) {
++        payload = { status: 'ai_unavailable' };
++      }
++      if (!stillShown()) return;
++      container.innerHTML = renderState(payload);
++      if (PROCESSING.includes(payload.status) || payload.status === 'scan_pending') setTimeout(refresh, 4000);
++    }
++
++    container.onclick = async (event) => {
++      const retry = event.target.closest('[data-ai-retry]');
++      if (retry) {
++        container.innerHTML = renderState({ status: 'queued' });
++        await fetch(`${base}/investigation/retry`, { method: 'POST' }).catch(() => {});
++        setTimeout(refresh, 1500);
++        return;
++      }
++      const btn = event.target.closest('[data-ai-source]');
++      if (!btn) return;
++      const id = btn.getAttribute('data-ai-source');
++      const body = btn.parentElement.querySelector('[data-ai-source-body]');
++      if (!body.hidden) { body.hidden = true; return; }
++      body.hidden = false;
++      body.textContent = 'Loading source…';
++      try {
++        const res = await fetch(`${base}/evidence/${encodeURIComponent(id)}`);
++        const data = await res.json();
++        body.textContent = res.ok ? `${data.file} (lines ${data.line_range})\n\n${data.content}` : (data.error || 'Not available');
++      } catch (e) {
++        body.textContent = 'Could not load the source record.';
++      }
++    };
++
++    container.innerHTML = renderState(null);
++    refresh();
++  }
++
++  const api = { load, renderState, renderInvestigation, escapeHtml: esc };
++  if (typeof module !== 'undefined' && module.exports) module.exports = api;
++  else root.AIInvestigation = api;
++})(typeof window !== 'undefined' ? window : globalThis);
+diff -ruN -x .env.example -x node_modules orig/public/dashboard.html new/public/dashboard.html
+--- a/public/dashboard.html	2026-10-01 20:07:52.677704929 +0000
++++ b/public/dashboard.html	2026-10-02 13:08:43.100515852 +0000
+@@ -78,6 +78,34 @@
+   .drawer-actions button { flex:1; padding:10px; border-radius:8px; font-size:13px; font-weight:600; cursor:pointer; border:1px solid #dcdfe8; background:#fff; }
+   .drawer-actions .ask-ai { background:#2f6fed; color:#fff; border-color:#2f6fed; }
+   .drawer-actions .delete { color:#c53a2f; }
++
++  /* AI Investigation panel (see ai-investigation.js) */
++  .drawer { width:560px; max-width:100%; }
++  #ai-investigation, #ai-investigation div { word-break:normal; overflow-wrap:anywhere; }
++  .ai-panel { font-size:13px; }
++  .ai-header { display:flex; align-items:center; gap:8px; margin-bottom:6px; }
++  .ai-method { font-size:11.5px; padding:3px 8px; border-radius:10px; background:#eef4ff; color:#2f6fed; }
++  .ai-sev { font-size:11px; font-weight:700; text-transform:uppercase; padding:3px 8px; border-radius:10px; }
++  .ai-sev-critical { background:#fdeceb; color:#c53a2f; } .ai-sev-warning { background:#fff4e0; color:#b26a00; }
++  .ai-sev-info { background:#eef1f6; color:#5a6175; } .ai-sev-none { background:#e6f7ea; color:#1c9b45; }
++  .ai-summary { background:#f7f8fb; border-left:3px solid #2f6fed; padding:10px 12px; margin:10px 0; line-height:1.5; }
++  .ai-section { margin-top:14px; } .ai-section-title { font-size:11px; text-transform:uppercase; color:#9aa0b0; letter-spacing:.03em; margin-bottom:6px; cursor:default; }
++  .ai-hint { text-transform:none; color:#b0b5c3; font-size:11px; }
++  .ai-finding { border:1px solid #e7e9ef; border-radius:8px; padding:8px 10px; margin-bottom:6px; }
++  .ai-finding summary { cursor:pointer; } .ai-finding-title { font-weight:600; }
++  .ai-finding-body { margin-top:8px; } .ai-meta { color:#8a90a3; font-size:12px; margin:6px 0; }
++  .ai-evidence { border-top:1px dashed #e7e9ef; padding-top:6px; margin-top:6px; }
++  .ai-evidence-head { font-size:11.5px; color:#8a90a3; } .ai-evidence-msg { margin:2px 0 4px; }
++  .ai-ref-meta { font-size:11px; color:#8a90a3; }
++  .ai-excerpt, .ai-source-body { background:#f3f4f8; padding:6px 8px; border-radius:6px; font-size:11.5px; white-space:pre-wrap; max-height:220px; overflow:auto; margin:4px 0; }
++  .ai-source, .ai-retry { font-size:11.5px; border:1px solid #dcdfe8; background:#fff; border-radius:6px; padding:3px 8px; cursor:pointer; color:#2f6fed; }
++  .ai-suggestions { background:#fbf8ff; border:1px dashed #c9b8f0; border-radius:8px; padding:8px 10px; }
++  .ai-tag { font-size:10.5px; background:#eef1f6; color:#5a6175; border-radius:8px; padding:1px 6px; margin-left:4px; }
++  .ai-chip { display:inline-block; background:#f3f4f8; border-radius:6px; padding:2px 6px; margin:2px; font-size:11.5px; }
++  .ai-steps, .ai-timeline { padding-left:18px; } .ai-steps li, .ai-timeline li { margin-bottom:4px; }
++  .ai-warning { background:#fff4e0; color:#8a5300; padding:6px 8px; border-radius:6px; margin:6px 0; font-size:12px; }
++  .ai-state { padding:10px; border-radius:8px; font-size:12.5px; } .ai-state-loading { background:#eef4ff; color:#2f6fed; }
++  .ai-state-error { background:#fdeceb; color:#c53a2f; } .ai-state-muted { background:#f3f4f8; color:#5a6175; }
+ </style>
+ </head>
+ <body>
+@@ -147,6 +175,7 @@
+   <div id="drawer-body"></div>
+ </div>
+ 
++<script src="ai-investigation.js"></script>
+ <script>
+   // Point this at your running backend (see server/.env PORT).
+   const API_BASE = 'http://localhost:4000';
+@@ -248,6 +277,7 @@
+       <div class="drawer-row"><label>File</label><div><a class="file-link" href="${escapeHtml(u.s3_url)}" target="_blank" rel="noopener">${escapeHtml(u.file_name)}</a></div></div>
+       <div class="drawer-row"><label>Status / Scan</label><div><span class="badge ${u.upload_status}">${u.upload_status}</span> &nbsp; <span class="badge ${u.scan_status}">${u.scan_status}</span></div></div>
+       <div class="drawer-row"><label>Uploaded</label><div>${fmtDate(u.created_at)}</div></div>
++      <div class="drawer-row"><label>AI investigation (automatic)</label><div id="ai-investigation"></div></div>
+       <div class="drawer-actions">
+         <button class="ask-ai" id="drawer-ask-ai">Ask AI about this</button>
+         <button class="delete" id="drawer-delete">Delete</button>
+@@ -255,6 +285,7 @@
+     `;
+     document.getElementById('drawer').classList.add('open');
+     document.getElementById('drawer-backdrop').classList.add('open');
++    AIInvestigation.load(document.getElementById('ai-investigation'), u, API_BASE);
+     document.getElementById('drawer-ask-ai').addEventListener('click', () => {
+       focusChatOn(u);
+       closeDrawer();
+diff -ruN -x .env.example -x node_modules orig/run-local.ps1 new/run-local.ps1
+--- a/run-local.ps1	1970-01-01 00:00:00.000000000 +0000
++++ b/run-local.ps1	2026-10-06 08:31:15.275194898 +0000
+@@ -0,0 +1,23 @@
++<#
++ Starts the three WeCare services in their own windows (local development / demo):
++   1. AI service     http://127.0.0.1:8000
++   2. Upload backend http://localhost:4000
++   3. Page server    http://localhost:5500   (upload page + dashboard)
++ Run from the wecare-upload-system folder:   .\run-local.ps1
++ Strapi is optional for this flow (the backend skips the mirror when it is not configured).
++#>
++param([string]$AiDir = "C:\Teqsys\wecare-ai-service")
++$here = Split-Path -Parent $MyInvocation.MyCommand.Path
++
++if (-not (Test-Path (Join-Path $AiDir ".env")))        { Write-Host "Missing $AiDir\.env  (see RUN_LOCAL.md step 3)" -ForegroundColor Red; exit 1 }
++if (-not (Test-Path (Join-Path $here "server\.env")))  { Write-Host "Missing server\.env  (see RUN_LOCAL.md step 4)" -ForegroundColor Red; exit 1 }
++if (-not (Test-Path (Join-Path $here "server\node_modules"))) { Write-Host "Run 'npm install' in the server folder first." -ForegroundColor Red; exit 1 }
++
++Start-Process powershell -ArgumentList '-NoExit','-Command',"cd '$AiDir'; .\venv\Scripts\Activate.ps1; python -m uvicorn app.main:app --host 127.0.0.1 --port 8000"
++Start-Process powershell -ArgumentList '-NoExit','-Command',"cd '$here\server'; npm start"
++Start-Process powershell -ArgumentList '-NoExit','-Command',"cd '$here\public'; python -m http.server 5500"
++
++Write-Host "Starting... waiting 8 seconds, then opening the upload page." -ForegroundColor Green
++Start-Sleep -Seconds 8
++Start-Process "http://localhost:5500/index.html"
++Write-Host "Dashboard: http://localhost:5500/dashboard.html   (close the three windows to stop)"
+diff -ruN -x .env.example -x node_modules orig/server/aiClient.js new/server/aiClient.js
+--- a/server/aiClient.js	1970-01-01 00:00:00.000000000 +0000
++++ b/server/aiClient.js	2026-10-01 22:36:05.619570626 +0000
+@@ -0,0 +1,92 @@
++/**
++ * Client for the WeCare AI Service (Python/FastAPI).
++ *
++ * The AI service investigates TSR diagnostic bundles automatically; this module
++ * is the only place the backend talks to it. Every call sends the shared
++ * X-API-Key and has a timeout, and no call ever throws into the upload flow.
++ * Presigned S3 URLs are temporary credentials: they are never logged.
++ */
++const AI_URL = (process.env.AI_SERVICE_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
++const AI_KEY = process.env.AI_SERVICE_API_KEY || '';
++const TIMEOUT_MS = Number(process.env.AI_SERVICE_TIMEOUT_MS) || 15000;
++const ENABLED = (process.env.AI_INVESTIGATION_ENABLED || 'true').toLowerCase() !== 'false';
++
++// Same rule the AI service applies: TSR bundles are named TSR<14 digits>_<SERVICETAG>.pl.zip
++const TSR_NAME = /^TSR\d{14}_[A-Za-z0-9]+\.pl\.zip$/i;
++const CHUNK_ID = /^[A-Za-z0-9_.-]{1,200}$/;
++
++function isTsrFile(fileName) {
++  return TSR_NAME.test(String(fileName || ''));
++}
++
++async function call(path, { method = 'GET', body } = {}) {
++  const controller = new AbortController();
++  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
++  try {
++    const res = await fetch(AI_URL + path, {
++      method,
++      headers: { 'Content-Type': 'application/json', ...(AI_KEY ? { 'X-API-Key': AI_KEY } : {}) },
++      body: body ? JSON.stringify(body) : undefined,
++      signal: controller.signal,
++    });
++    let data = null;
++    try { data = await res.json(); } catch { data = null; }
++    return { ok: res.ok, status: res.status, data };
++  } catch (err) {
++    // Network error or timeout: the AI service is unavailable.
++    return { ok: false, status: 503, data: { error: 'AI service unavailable' }, unavailable: true };
++  } finally {
++    clearTimeout(timer);
++  }
++}
++
++/** Ask the AI service to download, parse and investigate one uploaded TSR. */
++async function requestIngestion({ uploadId, fileName, downloadUrl, ticketNumber, deviceSerialNumber }) {
++  return call('/ingest/url', {
++    method: 'POST',
++    body: {
++      upload_id: uploadId,
++      file_name: fileName,
++      download_url: downloadUrl,
++      ticket_number: ticketNumber || null,
++      expected_service_tag: deviceSerialNumber || null,
++    },
++  });
++}
++
++/** Local storage mode: send the stored file itself (multipart) instead of a URL. */
++async function uploadForIngestion({ uploadId, fileName, filePath, ticketNumber, deviceSerialNumber }) {
++  const fs = require('fs');
++  const form = new FormData();
++  form.append('file', new Blob([fs.readFileSync(filePath)], { type: 'application/zip' }), fileName);
++  form.append('upload_id', uploadId);
++  if (ticketNumber) form.append('ticket_number', ticketNumber);
++  if (deviceSerialNumber) form.append('expected_service_tag', deviceSerialNumber);
++  const controller = new AbortController();
++  const timer = setTimeout(() => controller.abort(), Math.max(TIMEOUT_MS, 120000));
++  try {
++    const res = await fetch(AI_URL + '/ingest/upload', {
++      method: 'POST', body: form, signal: controller.signal,
++      headers: AI_KEY ? { 'X-API-Key': AI_KEY } : {},
++    });
++    let data = null;
++    try { data = await res.json(); } catch { data = null; }
++    return { ok: res.ok, status: res.status, data };
++  } catch (err) {
++    return { ok: false, status: 503, data: { error: 'AI service unavailable' }, unavailable: true };
++  } finally {
++    clearTimeout(timer);
++  }
++}
++
++const getJob = (uploadId) => call(`/jobs/${encodeURIComponent(uploadId)}`);
++const getInvestigationByTag = (tag) => call(`/investigations/${encodeURIComponent(tag)}`);
++
++function getEvidence(chunkId) {
++  if (!CHUNK_ID.test(String(chunkId || ''))) {
++    return Promise.resolve({ ok: false, status: 400, data: { error: 'Invalid chunk id' } });
++  }
++  return call(`/evidence/${encodeURIComponent(chunkId)}`);
++}
++
++module.exports = { ENABLED, isTsrFile, requestIngestion, uploadForIngestion, getJob, getInvestigationByTag, getEvidence };
+diff -ruN -x .env.example -x node_modules orig/server/index.js new/server/index.js
+--- a/server/index.js	2026-10-01 20:07:52.678022704 +0000
++++ b/server/index.js	2026-10-01 22:36:05.620696346 +0000
+@@ -8,12 +8,21 @@
+ app.use(cors({ origin: process.env.CORS_ORIGIN || '*' }));
+ app.use(express.json());
+ 
++// Local storage mode: the upload page PUTs files here instead of to S3.
++const localStorage = require('./localStorage');
++if (localStorage.isLocalMode()) {
++  const limitMb = Number(process.env.MAX_FILE_SIZE_MB) || 10;
++  app.put('/api/local-storage', express.raw({ type: () => true, limit: `${limitMb}mb` }), localStorage.handleUpload);
++  console.log(`Local storage mode: uploads are saved in ${localStorage.STORAGE_DIR} (no AWS used)`);
++}
++
+ app.use('/api/uploads', uploadsRouter);
+ app.use('/api/chat', chatRouter);
+ 
+ app.get('/health', (req, res) => res.json({ ok: true }));
+ 
+ const PORT = process.env.PORT || 4000;
+-app.listen(PORT, () => {
++const HOST = process.env.HOST || '0.0.0.0';
++app.listen(PORT, HOST, () => {
+   console.log(`WeCare Upload API running on http://localhost:${PORT}`);
+ });
+diff -ruN -x .env.example -x node_modules orig/server/local-uploads/.gitignore new/server/local-uploads/.gitignore
+--- a/server/local-uploads/.gitignore	1970-01-01 00:00:00.000000000 +0000
++++ b/server/local-uploads/.gitignore	2026-10-06 08:31:15.270289892 +0000
+@@ -0,0 +1,2 @@
++*
++!.gitignore
+diff -ruN -x .env.example -x node_modules orig/server/localStorage.js new/server/localStorage.js
+--- a/server/localStorage.js	1970-01-01 00:00:00.000000000 +0000
++++ b/server/localStorage.js	2026-10-01 22:36:05.450161312 +0000
+@@ -0,0 +1,71 @@
++/**
++ * Local storage mode (STORAGE_MODE=local): stores uploads in a folder on this
++ * machine instead of S3, so the full upload -> AI investigation -> dashboard flow
++ * runs on one laptop without AWS credentials (demo / development).
++ *
++ * The upload page is unchanged: /presign returns a signed local URL instead of an
++ * S3 URL, and the browser PUTs the file there exactly as it would to S3.
++ * Upload URLs are HMAC-signed and expire after 5 minutes. Keys are confined to
++ * LOCAL_STORAGE_DIR (no path traversal). Downloads are disabled in this mode.
++ */
++const crypto = require('crypto');
++const fs = require('fs');
++const path = require('path');
++
++const STORAGE_DIR = path.resolve(process.env.LOCAL_STORAGE_DIR || path.join(__dirname, 'local-uploads'));
++const PUBLIC_BASE = (process.env.PUBLIC_API_BASE || `http://localhost:${process.env.PORT || 4000}`).replace(/\/+$/, '');
++// A fresh random secret per server start is fine: upload URLs only live 5 minutes.
++const SECRET = process.env.LOCAL_STORAGE_SECRET || crypto.randomBytes(32).toString('hex');
++const URL_TTL_SECONDS = 300;
++
++function isLocalMode() {
++  return (process.env.STORAGE_MODE || 's3').toLowerCase() === 'local';
++}
++
++function sign(key, expires) {
++  return crypto.createHmac('sha256', SECRET).update(`${key}\n${expires}`).digest('hex');
++}
++
++function verify(key, expires, signature) {
++  if (!key || !expires || !signature || Number(expires) < Math.floor(Date.now() / 1000)) return false;
++  const expected = Buffer.from(sign(key, expires));
++  const given = Buffer.from(String(signature));
++  return expected.length === given.length && crypto.timingSafeEqual(expected, given);
++}
++
++/** Absolute path for a storage key, or null if the key tries to leave the folder. */
++function resolveKey(key) {
++  if (typeof key !== 'string' || !key || key.includes('..') || key.includes('\\') || key.startsWith('/')) return null;
++  const full = path.resolve(STORAGE_DIR, key);
++  return full.startsWith(STORAGE_DIR + path.sep) ? full : null;
++}
++
++function createUploadUrl(key) {
++  const expires = Math.floor(Date.now() / 1000) + URL_TTL_SECONDS;
++  const query = `key=${encodeURIComponent(key)}&expires=${expires}&signature=${sign(key, expires)}`;
++  return `${PUBLIC_BASE}/api/local-storage?${query}`;
++}
++
++function publicUrlFor(key) {
++  // Shown in the dashboard; downloads are deliberately disabled in local mode.
++  return `local://${key}`;
++}
++
++function deleteFile(key) {
++  const full = resolveKey(key);
++  if (full && fs.existsSync(full)) fs.unlinkSync(full);
++}
++
++/** Express handler for PUT /api/local-storage (body = raw file bytes). */
++function handleUpload(req, res) {
++  const { key, expires, signature } = req.query || {};
++  if (!verify(key, expires, signature)) return res.status(403).json({ error: 'Upload URL is invalid or expired.' });
++  const full = resolveKey(key);
++  if (!full) return res.status(400).json({ error: 'Invalid storage key.' });
++  if (!Buffer.isBuffer(req.body) || req.body.length === 0) return res.status(400).json({ error: 'Empty upload.' });
++  fs.mkdirSync(path.dirname(full), { recursive: true });
++  fs.writeFileSync(full, req.body);
++  res.status(200).end();
++}
++
++module.exports = { isLocalMode, createUploadUrl, publicUrlFor, deleteFile, resolveKey, verify, handleUpload, STORAGE_DIR };
+diff -ruN -x .env.example -x node_modules orig/server/package.json new/server/package.json
+--- a/server/package.json	2026-10-01 20:07:52.678535046 +0000
++++ b/server/package.json	2026-10-01 20:09:49.099551144 +0000
+@@ -6,7 +6,8 @@
+   "main": "index.js",
+   "scripts": {
+     "start": "node index.js",
+-    "dev": "node index.js"
++    "dev": "node index.js",
++    "test": "node --test"
+   },
+   "dependencies": {
+     "@aws-sdk/client-s3": "^3.629.0",
+diff -ruN -x .env.example -x node_modules orig/server/routes/uploads.js new/server/routes/uploads.js
+--- a/server/routes/uploads.js	2026-10-01 20:07:52.678734357 +0000
++++ b/server/routes/uploads.js	2026-10-06 08:30:42.323442165 +0000
+@@ -2,11 +2,49 @@
+ const { v4: uuidv4 } = require('uuid');
+ const router = express.Router();
+ const db = require('../db');
+-const { createPresignedUploadUrl, deleteObject, publicUrlFor } = require('../s3Service');
++const { createPresignedUploadUrl, createPresignedDownloadUrl, deleteObject, publicUrlFor } = require('../s3Service');
+ const strapiService = require('../strapiService');
++const aiClient = require('../aiClient');
++const localStorage = require('../localStorage');
+ 
+ const MAX_SIZE_BYTES = (Number(process.env.MAX_FILE_SIZE_MB) || 10) * 1024 * 1024;
+ 
++/**
++ * AI investigation trigger. Runs after the scan marks a file clean; only TSR
++ * bundles are sent. Failures are logged and never affect the upload itself.
++ */
++async function triggerAiInvestigation(record) {
++  if (!aiClient.ENABLED || !record || !aiClient.isTsrFile(record.file_name)) return null;
++  try {
++    if (localStorage.isLocalMode()) {
++      const filePath = localStorage.resolveKey(record.s3_key);
++      if (!filePath) throw new Error('stored file path is invalid');
++      const result = await aiClient.uploadForIngestion({
++        uploadId: record.upload_id,
++        fileName: record.file_name,
++        filePath,
++        ticketNumber: record.ticket_number,
++        deviceSerialNumber: record.device_serial_number,
++      });
++      if (!result.ok) console.error(`AI investigation request failed for ${record.upload_id}: HTTP ${result.status}`);
++      return result;
++    }
++    const downloadUrl = await createPresignedDownloadUrl(record.s3_key);
++    const result = await aiClient.requestIngestion({
++      uploadId: record.upload_id,
++      fileName: record.file_name,
++      downloadUrl,
++      ticketNumber: record.ticket_number,
++      deviceSerialNumber: record.device_serial_number,
++    });
++    if (!result.ok) console.error(`AI investigation request failed for ${record.upload_id}: HTTP ${result.status}`);
++    return result;
++  } catch (err) {
++    console.error(`AI investigation request failed for ${record.upload_id}: ${err.message}`);
++    return null;
++  }
++}
++
+ // Derives a customer number from the device serial number.
+ // Replace this with a real lookup (device registry / CRM) when available.
+ function customerNumberFor(serial) {
+@@ -104,6 +142,8 @@
+       db.prepare(`UPDATE service_uploads SET scan_status = 'clean' WHERE upload_id = ?`).run(uploadId);
+       const updated = db.prepare('SELECT * FROM service_uploads WHERE upload_id = ?').get(uploadId);
+       strapiService.upsertUpload(updated);
++      // Automatic AI investigation of clean TSR bundles (no user question needed).
++      triggerAiInvestigation(updated);
+     }, 4000);
+   } catch (err) {
+     console.error('confirm error:', err);
+@@ -117,6 +157,59 @@
+   res.json(rows);
+ });
+ 
++/**
++ * AI investigation for one upload, for the dashboard drawer.
++ * Always answers 200 with a `status` the dashboard can render:
++ *   not_applicable | scan_pending | not_started | queued/downloading/validating/
++ *   parsing/investigating | completed | failed | ai_unavailable
++ */
++router.get('/:uploadId/investigation', async (req, res) => {
++  const record = db.prepare('SELECT * FROM service_uploads WHERE upload_id = ?').get(req.params.uploadId);
++  if (!record) return res.status(404).json({ error: 'Not found.' });
++  if (!aiClient.isTsrFile(record.file_name)) {
++    return res.json({ status: 'not_applicable', message: 'AI investigation runs on TSR bundles (TSR<date>_<tag>.pl.zip).' });
++  }
++  if (record.scan_status !== 'clean') return res.json({ status: 'scan_pending' });
++
++  const job = await aiClient.getJob(record.upload_id);
++  if (job.unavailable) return res.json({ status: 'ai_unavailable' });
++  if (job.ok) return res.json(job.data);
++
++  // No job for this upload (e.g. uploaded before the AI service existed): fall back
++  // to the latest investigation for the same device, clearly labelled as such.
++  const byTag = await aiClient.getInvestigationByTag(record.device_serial_number);
++  if (byTag.ok) {
++    return res.json({ status: 'completed', matched_by: 'device_serial_number', investigation: byTag.data });
++  }
++  return res.json({ status: 'not_started' });
++});
++
++/** Re-request the investigation (e.g. the AI service was down at upload time). */
++router.post('/:uploadId/investigation/retry', async (req, res) => {
++  const record = db.prepare('SELECT * FROM service_uploads WHERE upload_id = ?').get(req.params.uploadId);
++  if (!record) return res.status(404).json({ error: 'Not found.' });
++  if (!aiClient.isTsrFile(record.file_name)) return res.status(400).json({ error: 'Not a TSR bundle.' });
++  const result = await triggerAiInvestigation(record);
++  if (!result || !result.ok) return res.status(502).json({ error: 'Could not reach the AI service.' });
++  res.status(202).json(result.data);
++});
++
++/**
++ * Source record behind a citation ("view source"). Only evidence from this
++ * upload's own TSR is returned, so one ticket cannot read another's data.
++ */
++router.get('/:uploadId/evidence/:chunkId', async (req, res) => {
++  const record = db.prepare('SELECT * FROM service_uploads WHERE upload_id = ?').get(req.params.uploadId);
++  if (!record) return res.status(404).json({ error: 'Not found.' });
++  const evidence = await aiClient.getEvidence(req.params.chunkId);
++  if (evidence.unavailable) return res.status(503).json({ error: 'AI service unavailable.' });
++  if (!evidence.ok) return res.status(evidence.status === 400 ? 400 : 404).json({ error: 'Evidence not found.' });
++  if (String(evidence.data.service_tag).toUpperCase() !== String(record.device_serial_number).toUpperCase()) {
++    return res.status(403).json({ error: 'Evidence does not belong to this upload.' });
++  }
++  res.json(evidence.data);
++});
++
+ /** Delete an upload: removes the S3 object and the database row. */
+ router.delete('/:uploadId', async (req, res) => {
+   try {
+@@ -134,3 +227,4 @@
+ });
+ 
+ module.exports = router;
++module.exports.triggerAiInvestigation = triggerAiInvestigation; // exported for tests
+diff -ruN -x .env.example -x node_modules orig/server/s3Service.js new/server/s3Service.js
+--- a/server/s3Service.js	2026-10-01 20:07:52.678747874 +0000
++++ b/server/s3Service.js	2026-10-01 22:36:05.618864001 +0000
+@@ -1,4 +1,4 @@
+-const { S3Client, PutObjectCommand, DeleteObjectCommand } = require('@aws-sdk/client-s3');
++const { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } = require('@aws-sdk/client-s3');
+ const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
+ 
+ const s3 = new S3Client({
+@@ -34,4 +34,23 @@
+   return `https://${process.env.S3_BUCKET_NAME}.s3.${process.env.AWS_REGION}.amazonaws.com/${key}`;
+ }
+ 
+-module.exports = { createPresignedUploadUrl, deleteObject, publicUrlFor };
++/**
++ * Short-lived presigned GET URL so the AI service can download one TSR
++ * without ever holding AWS credentials itself.
++ */
++async function createPresignedDownloadUrl(key) {
++  const command = new GetObjectCommand({ Bucket: process.env.S3_BUCKET_NAME, Key: key });
++  return getSignedUrl(s3, command, { expiresIn: 900 }); // 15 minutes
++}
++
++const local = require('./localStorage');
++
++// In local mode no AWS call is ever made (and no AWS credentials are needed).
++module.exports = local.isLocalMode()
++  ? {
++      createPresignedUploadUrl: async ({ key }) => local.createUploadUrl(key),
++      createPresignedDownloadUrl: async () => null, // the AI service receives the file directly
++      deleteObject: async (key) => local.deleteFile(key),
++      publicUrlFor: local.publicUrlFor,
++    }
++  : { createPresignedUploadUrl, createPresignedDownloadUrl, deleteObject, publicUrlFor };
+diff -ruN -x .env.example -x node_modules orig/server/test/ai-integration.test.js new/server/test/ai-integration.test.js
+--- a/server/test/ai-integration.test.js	1970-01-01 00:00:00.000000000 +0000
++++ b/server/test/ai-integration.test.js	2026-10-01 20:08:22.442358520 +0000
+@@ -0,0 +1,128 @@
++/**
++ * Tests for the AI-service integration. Uses only Node's built-in test runner:
++ *   cd server && node --test test/
++ * Express, the database, S3 and Strapi are replaced by small stand-ins, and a
++ * fake AI service runs on a local port, so no credentials or network are needed.
++ */
++const test = require('node:test');
++const assert = require('node:assert');
++const http = require('node:http');
++const Module = require('node:module');
++
++// ---------- fake AI service ----------
++const ai = { requests: [], jobs: {}, byTag: {}, evidence: {} };
++const aiServer = http.createServer((req, res) => {
++  let body = '';
++  req.on('data', (c) => { body += c; });
++  req.on('end', () => {
++    ai.requests.push({ method: req.method, url: req.url, key: req.headers['x-api-key'], body: body ? JSON.parse(body) : null });
++    const send = (code, data) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(data)); };
++    const [, kind, id] = req.url.split('/');
++    if (req.method === 'POST' && req.url === '/ingest/url') return send(202, { job_id: JSON.parse(body).upload_id, status: 'queued' });
++    if (kind === 'jobs') return ai.jobs[id] ? send(200, ai.jobs[id]) : send(404, { detail: 'Unknown job' });
++    if (kind === 'investigations') return ai.byTag[id] ? send(200, ai.byTag[id]) : send(404, { detail: 'none' });
++    if (kind === 'evidence') return ai.evidence[id] ? send(200, ai.evidence[id]) : send(404, { detail: 'none' });
++    send(404, {});
++  });
++});
++
++// ---------- stand-ins for express / db / s3 / strapi ----------
++const routes = {};
++const rows = {};
++const stubs = {
++  express: { Router: () => {
++    const r = {};
++    for (const m of ['get', 'post', 'delete']) r[m] = (path, handler) => { routes[`${m.toUpperCase()} ${path}`] = handler; };
++    return r;
++  } },
++  uuid: { v4: () => 'uuid-1' },
++  '../db': { prepare: () => ({ get: (id) => rows[id], run: () => {}, all: () => Object.values(rows) }) },
++  '../s3Service': {
++    createPresignedUploadUrl: async () => 'https://put',
++    createPresignedDownloadUrl: async (key) => `https://bucket.s3.ap-south-1.amazonaws.com/${key}?X-Amz-Signature=SECRET`,
++    deleteObject: async () => {}, publicUrlFor: (k) => k,
++  },
++  '../strapiService': { upsertUpload: () => {}, deleteUpload: async () => {} },
++};
++const originalLoad = Module._load;
++Module._load = function (request, ...rest) {
++  return Object.prototype.hasOwnProperty.call(stubs, request) ? stubs[request] : originalLoad.call(this, request, ...rest);
++};
++
++function fakeRes() {
++  return { code: 200, body: null, status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } };
++}
++async function callRoute(key, params) {
++  const res = fakeRes();
++  await routes[key]({ params, body: {} }, res);
++  return res;
++}
++
++const TSR = 'TSR20260731160128_4PK5MP2.pl.zip';
++let uploads;
++
++test.before(async () => {
++  await new Promise((r) => aiServer.listen(0, '127.0.0.1', r));
++  process.env.AI_SERVICE_URL = `http://127.0.0.1:${aiServer.address().port}`;
++  process.env.AI_SERVICE_API_KEY = 'shared-secret';
++  uploads = require('../routes/uploads');
++  Object.assign(rows, {
++    tsr: { upload_id: 'tsr', file_name: TSR, s3_key: 'service-uploads/4PK5MP2/tsr-file', scan_status: 'clean',
++           device_serial_number: '4PK5MP2', ticket_number: 'T-1' },
++    pdf: { upload_id: 'pdf', file_name: 'manual.pdf', scan_status: 'clean', device_serial_number: '4PK5MP2' },
++    pending: { upload_id: 'pending', file_name: TSR, scan_status: 'pending', device_serial_number: '4PK5MP2' },
++    old: { upload_id: 'old', file_name: TSR, scan_status: 'clean', device_serial_number: '3CM7MP2' },
++    none: { upload_id: 'none', file_name: TSR, scan_status: 'clean', device_serial_number: 'ZZZ0000' },
++  });
++});
++test.after(() => { aiServer.close(); Module._load = originalLoad; });
++
++test('clean TSR triggers ingestion with a presigned URL and the API key', async () => {
++  const errors = [];
++  const origError = console.error;
++  console.error = (...a) => errors.push(a.join(' '));
++  try {
++    const result = await uploads.triggerAiInvestigation(rows.tsr);
++    assert.strictEqual(result.status, 202);
++  } finally { console.error = origError; }
++  const req = ai.requests.find((r) => r.url === '/ingest/url');
++  assert.strictEqual(req.key, 'shared-secret');
++  assert.strictEqual(req.body.file_name, TSR);
++  assert.strictEqual(req.body.expected_service_tag, '4PK5MP2');
++  assert.match(req.body.download_url, /^https:\/\/bucket\.s3\./);
++  assert.ok(!errors.join('').includes('SECRET'), 'presigned URL must never be logged');
++});
++
++test('non-TSR files are not sent to the AI service', async () => {
++  const before = ai.requests.length;
++  assert.strictEqual(await uploads.triggerAiInvestigation(rows.pdf), null);
++  assert.strictEqual(ai.requests.length, before);
++  assert.strictEqual((await callRoute('GET /:uploadId/investigation', { uploadId: 'pdf' })).body.status, 'not_applicable');
++});
++
++test('investigation route: scan pending, completed job, fallback by device, not started', async () => {
++  assert.strictEqual((await callRoute('GET /:uploadId/investigation', { uploadId: 'pending' })).body.status, 'scan_pending');
++  ai.jobs.tsr = { status: 'completed', investigation: { service_tag: '4PK5MP2' } };
++  assert.strictEqual((await callRoute('GET /:uploadId/investigation', { uploadId: 'tsr' })).body.status, 'completed');
++  ai.byTag['3CM7MP2'] = { service_tag: '3CM7MP2' };
++  const fallback = (await callRoute('GET /:uploadId/investigation', { uploadId: 'old' })).body;
++  assert.strictEqual(fallback.matched_by, 'device_serial_number');
++  assert.strictEqual((await callRoute('GET /:uploadId/investigation', { uploadId: 'none' })).body.status, 'not_started');
++  assert.strictEqual((await callRoute('GET /:uploadId/investigation', { uploadId: 'missing' })).code, 404);
++});
++
++test('evidence route only returns evidence for the same device', async () => {
++  ai.evidence.chunk_1 = { chunk_id: 'chunk_1', service_tag: '4PK5MP2', content: 'x' };
++  ai.evidence.chunk_2 = { chunk_id: 'chunk_2', service_tag: '3CM7MP2', content: 'y' };
++  assert.strictEqual((await callRoute('GET /:uploadId/evidence/:chunkId', { uploadId: 'tsr', chunkId: 'chunk_1' })).code, 200);
++  assert.strictEqual((await callRoute('GET /:uploadId/evidence/:chunkId', { uploadId: 'tsr', chunkId: 'chunk_2' })).code, 403);
++  assert.strictEqual((await callRoute('GET /:uploadId/evidence/:chunkId', { uploadId: 'tsr', chunkId: '../../x' })).code, 400);
++});
++
++test('AI service down is reported, not thrown', async () => {
++  const saved = process.env.AI_SERVICE_URL;
++  aiServer.close();
++  const res = await callRoute('GET /:uploadId/investigation', { uploadId: 'tsr' });
++  assert.strictEqual(res.body.status, 'ai_unavailable');
++  process.env.AI_SERVICE_URL = saved;
++});
+diff -ruN -x .env.example -x node_modules orig/server/test/dashboard-render.test.js new/server/test/dashboard-render.test.js
+--- a/server/test/dashboard-render.test.js	1970-01-01 00:00:00.000000000 +0000
++++ b/server/test/dashboard-render.test.js	2026-10-02 13:08:43.101397042 +0000
+@@ -0,0 +1,53 @@
++/** Rendering tests for public/ai-investigation.js (fixture built from a synthetic TSR). */
++const test = require('node:test');
++const assert = require('node:assert');
++const panel = require('../../public/ai-investigation.js');
++const fixture = require('./fixture-investigation.json');
++
++test('completed investigation shows every required part', () => {
++  const html = panel.renderState(fixture);
++  for (const text of ['Rule-based analysis (no LLM)', 'Current — specific to this server', 'Current — background',
++    'Historical', 'Recommended next steps', 'Timeline', 'Limitations', 'Affected components',
++    'View source', 'Citations verified', 'test warning', 'The watchdog timer reset the system']) {
++    assert.ok(html.includes(text), `missing: ${text}`);
++  }
++});
++
++test('all API text is escaped (no HTML injection)', () => {
++  const html = panel.renderState(fixture);
++  assert.ok(!html.includes('<script>alert(1)</script>'));
++  assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
++});
++
++test('every non-completed state renders a message', () => {
++  const states = ['scan_pending', 'not_applicable', 'not_started', 'queued', 'parsing', 'ai_unavailable'];
++  for (const status of states) assert.ok(panel.renderState({ status }).includes('ai-state'), status);
++  assert.ok(panel.renderState({ status: 'failed', error: { code: 'invalid_zip', message: 'bad' } }).includes('invalid_zip'));
++  assert.ok(panel.renderState(null).includes('Loading'));
++  assert.ok(panel.renderState({ status: 'ai_unavailable' }).includes('Retry'));
++});
++
++test('device fallback is clearly labelled', () => {
++  const html = panel.renderState({ ...fixture, matched_by: 'device_serial_number' });
++  assert.ok(html.includes('latest one for the same device'));
++});
++
++test('in LLM mode, findings added by the rule check are tagged', () => {
++  const inv = JSON.parse(JSON.stringify(fixture.investigation));
++  inv.method.summary_generated_by = 'LLM: ollama / qwen2.5:3b + rule-based coverage check';
++  inv.findings[0].source = 'rules';
++  const html = panel.renderState({ status: 'completed', investigation: inv });
++  assert.ok(html.includes('added by rule check'));
++  assert.ok(html.includes('LLM: ollama / qwen2.5:3b'));
++});
++
++test('AI suggestions are shown in their own, clearly labelled section', () => {
++  const inv = JSON.parse(JSON.stringify(fixture.investigation));
++  inv.method.summary_generated_by = 'Rule-based findings + AI suggestions (ollama / qwen2.5:3b)';
++  inv.probable_causes = [{ finding_id: 'F1', cause: 'A loose cable <b>may</b> cause this.', suggested_check: 'Reseat it.',
++    confidence: 'low', evidence_keys: ['E01'], label: 'AI suggestion - not verified', verified: false }];
++  const html = panel.renderState({ status: 'completed', investigation: inv });
++  assert.ok(html.includes('AI suggestions — not verified'));
++  assert.ok(html.includes('Suggested check: Reseat it.'));
++  assert.ok(html.includes('&lt;b&gt;may&lt;/b&gt;'));  // escaped
++});
+diff -ruN -x .env.example -x node_modules orig/server/test/fixture-investigation.json new/server/test/fixture-investigation.json
+--- a/server/test/fixture-investigation.json	1970-01-01 00:00:00.000000000 +0000
++++ b/server/test/fixture-investigation.json	2026-10-01 20:10:51.890540224 +0000
+@@ -0,0 +1,229 @@
++{
++ "status": "completed",
++ "warnings": [
++  "test warning"
++ ],
++ "investigation": {
++  "schema_version": "1.0",
++  "investigation_id": "fac0a3ea-e878-4217-a897-4549ab51c6d9",
++  "generated_at": "2026-10-01T20:09:34+00:00",
++  "service_tag": "ZZZ9999",
++  "source_tsr": "TSR20260731160128_ZZZ9999.pl.zip",
++  "tsr_collected_at": "2026-07-31T16:01:28",
++  "ticket_number": null,
++  "upload_id": null,
++  "status": "findings_identified",
++  "overall_severity": "critical",
++  "executive_summary": "Specific to this server: CRITICAL The watchdog timer reset the system; WARNING The Integrated NIC 1 Port 3 network link is down. Historical only (older than 180 days): WARNING iDRAC service 'raidpop' crashed and left a core dump file.",
++  "findings": [
++   {
++    "id": "F1",
++    "title": "CPU / reset: The watchdog timer reset the system.",
++    "area": "cpu_reset",
++    "severity": "critical",
++    "confidence": "medium",
++    "description": "Observed once on 2026-06-28.",
++    "evidence_keys": [
++     "E01"
++    ],
++    "recency": "current",
++    "scope": "this_server"
++   },
++   {
++    "id": "F2",
++    "title": "Network: The Integrated NIC 1 Port 3 network link is down.",
++    "area": "network",
++    "severity": "warning",
++    "confidence": "medium",
++    "description": "Observed 4 times on 2026-07-25.",
++    "evidence_keys": [
++     "E02"
++    ],
++    "recency": "current",
++    "scope": "this_server"
++   },
++   {
++    "id": "F3",
++    "title": "iDRAC management (historical): iDRAC service 'raidpop' crashed and left a core dump file",
++    "area": "management",
++    "severity": "warning",
++    "confidence": "low",
++    "description": "Observed once on 2024-12-19. Last seen 589 days before the TSR was collected; no recent occurrence.",
++    "evidence_keys": [
++     "E03"
++    ],
++    "recency": "historical",
++    "scope": "this_server"
++   },
++   {
++    "id": "F9",
++    "title": "iDRAC management: <script>alert(1)</script> background",
++    "area": "management",
++    "severity": "warning",
++    "confidence": "low",
++    "description": "Seen on nearly all servers.",
++    "evidence_keys": [],
++    "recency": "current",
++    "scope": "fleet_wide"
++   }
++  ],
++  "probable_causes": [],
++  "recommended_next_steps": [
++   {
++    "step": "Correlate the reset time with OS logs and other events at the same time to find the trigger.",
++    "evidence_keys": [
++     "E01"
++    ]
++   },
++   {
++    "step": "Check cabling and switch-side port status for the reported NIC ports at the listed times.",
++    "evidence_keys": [
++     "E02"
++    ]
++   },
++   {
++    "step": "Confirm the earlier idrac management problem was resolved (no occurrences in the last 180 days).",
++    "evidence_keys": [
++     "E03"
++    ]
++   }
++  ],
++  "timeline": [
++   {
++    "timestamp": "2024-12-19",
++    "event": "iDRAC service 'raidpop' crashed and left a core dump file",
++    "evidence_key": "E03",
++    "note": "first occurrence"
++   },
++   {
++    "timestamp": "2026-06-28T18:21:42",
++    "event": "The watchdog timer reset the system.",
++    "evidence_key": "E01",
++    "note": "first occurrence"
++   },
++   {
++    "timestamp": "2026-07-25T20:27:30-0500",
++    "event": "The Integrated NIC 1 Port 3 network link is down.",
++    "evidence_key": "E02",
++    "note": "first occurrence"
++   }
++  ],
++  "affected_components": [
++   "NIC.Integrated.1-3-1",
++   "raidpop"
++  ],
++  "evidence": [
++   {
++    "key": "E01",
++    "type": "sel_record",
++    "severity": "critical",
++    "area": "cpu_reset",
++    "component": null,
++    "message_id": null,
++    "message": "The watchdog timer reset the system.",
++    "occurrences": 1,
++    "first_seen": "2026-06-28T18:21:42",
++    "last_seen": "2026-06-28T18:21:42",
++    "seen_on_other_servers_pct": 0,
++    "last_seen_days_before_tsr_collection": 32,
++    "references": [
++     {
++      "chunk_id": "TSR20260731160128_ZZZ9999__chunk_000004",
++      "stable_ref": "TSR20260731160128_ZZZ9999.pl.zip::tsr/hardware/CurrentMBSEL/CurrentMBSEL.txt::1-10",
++      "source_tsr": "TSR20260731160128_ZZZ9999.pl.zip",
++      "source_file": "tsr/hardware/CurrentMBSEL/CurrentMBSEL.txt",
++      "line_range": "1-10",
++      "timestamp": "2026-06-28T18:21:42",
++      "message_id": null,
++      "severity": null,
++      "excerpt": "Record : 2\nDate/Time : Sun Jun 28 2026 18:21:42\nSeverity : 4\nDescription : The watchdog timer reset the system."
++     }
++    ]
++   },
++   {
++    "key": "E02",
++    "type": "lifecycle_event",
++    "severity": "warning",
++    "area": "network",
++    "component": "NIC.Integrated.1-3-1",
++    "message_id": "NIC100",
++    "message": "The Integrated NIC 1 Port 3 network link is down.",
++    "occurrences": 4,
++    "first_seen": "2026-07-25T20:27:30-0500",
++    "last_seen": "2026-07-25T20:27:30-0500",
++    "seen_on_other_servers_pct": 0,
++    "last_seen_days_before_tsr_collection": 5,
++    "references": [
++     {
++      "chunk_id": "TSR20260731160128_ZZZ9999__chunk_000001",
++      "stable_ref": "TSR20260731160128_ZZZ9999.pl.zip::tsr/hardware/sysinfo/lcfiles/curr_lclog.xml::3-8",
++      "source_tsr": "TSR20260731160128_ZZZ9999.pl.zip",
++      "source_file": "tsr/hardware/sysinfo/lcfiles/curr_lclog.xml",
++      "line_range": "3-8",
++      "timestamp": "2026-07-25T20:27:30-0500",
++      "message_id": "NIC100",
++      "severity": "Warning",
++      "excerpt": "The Integrated NIC 1 Port 3 network link is down."
++     }
++    ]
++   },
++   {
++    "key": "E03",
++    "type": "crash_dump",
++    "severity": "warning",
++    "area": "management",
++    "component": "raidpop",
++    "message_id": null,
++    "message": "iDRAC service 'raidpop' crashed and left a core dump file",
++    "occurrences": 1,
++    "first_seen": "2024-12-19",
++    "last_seen": "2024-12-19",
++    "seen_on_other_servers_pct": 0,
++    "last_seen_days_before_tsr_collection": 589,
++    "references": [
++     {
++      "chunk_id": "TSR20260731160128_ZZZ9999__chunk_000005",
++      "stable_ref": "TSR20260731160128_ZZZ9999.pl.zip::tsr/hardware/idracstateinfo/iDRACStateInfo.txt::1-4",
++      "source_tsr": "TSR20260731160128_ZZZ9999.pl.zip",
++      "source_file": "tsr/hardware/idracstateinfo/iDRACStateInfo.txt",
++      "line_range": "1-4",
++      "timestamp": null,
++      "message_id": null,
++      "severity": null,
++      "excerpt": "3336 -rwxrwxr-x 1 root backup 3414235 Dec 19  2024 core.6.10.03.30.20.raidpop.199.gz"
++     }
++    ]
++   }
++  ],
++  "limitations": [
++   "Rule-based summary: findings group and describe the evidence; no causal interpretation was performed.",
++   "SEL record times carry no timezone; lifecycle-log times do. Timeline order across the two sources is approximate to within a few hours."
++  ],
++  "method": {
++   "summary_generated_by": "Rule-based analysis (no LLM)",
++   "llm_provider": "extractive",
++   "model": "rule-based",
++   "llm_error": null,
++   "redaction_applied": false,
++   "chunks_in_tsr": 5,
++   "evidence_items_built": 5,
++   "evidence_items_sent": 4,
++   "routine_events_excluded": {
++    "USR0030": 1
++   },
++   "duration_seconds": 0.0
++  },
++  "citation_validation": {
++   "keys_cited_by_model": 6,
++   "keys_valid": 6,
++   "model_citation_validity": 1.0,
++   "invalid_keys_removed": [],
++   "chunks_checked": 3,
++   "chunks_rejected": [],
++   "items_dropped_for_no_valid_evidence": [],
++   "severity_capped_to_evidence": [],
++   "final_citation_validity": 1.0
++  },
++  "historical_max_severity": "warning"
++ }
++}
+\ No newline at end of file
+diff -ruN -x .env.example -x node_modules orig/server/test/local-mode.test.js new/server/test/local-mode.test.js
+--- a/server/test/local-mode.test.js	1970-01-01 00:00:00.000000000 +0000
++++ b/server/test/local-mode.test.js	2026-10-06 08:30:42.300942997 +0000
+@@ -0,0 +1,118 @@
++/**
++ * Tests for STORAGE_MODE=local (uploads stored on this machine instead of S3).
++ * Real s3Service, localStorage and aiClient code runs; only express/db/uuid/strapi and the
++ * AWS SDK are stand-ins, and a fake AI service listens on a local port.
++ */
++const test = require('node:test');
++const assert = require('node:assert');
++const fs = require('node:fs');
++const os = require('node:os');
++const path = require('node:path');
++const http = require('node:http');
++const Module = require('node:module');
++
++const storageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wecare-local-'));
++process.env.STORAGE_MODE = 'local';
++process.env.LOCAL_STORAGE_DIR = storageDir;
++process.env.PUBLIC_API_BASE = 'http://localhost:4000';
++process.env.AI_SERVICE_API_KEY = 'shared-secret';
++
++const received = [];
++const aiServer = http.createServer((req, res) => {
++  const chunks = [];
++  req.on('data', (c) => chunks.push(c));
++  req.on('end', () => {
++    received.push({ url: req.url, key: req.headers['x-api-key'], type: req.headers['content-type'] || '',
++                    body: Buffer.concat(chunks).toString('latin1') });
++    res.writeHead(202, { 'Content-Type': 'application/json' });
++    res.end(JSON.stringify({ job_id: 'x', status: 'queued' }));
++  });
++});
++
++const routes = {};
++const stubs = {
++  express: { Router: () => {
++    const r = {};
++    for (const m of ['get', 'post', 'delete']) r[m] = (p, h) => { routes[`${m.toUpperCase()} ${p}`] = h; };
++    return r;
++  } },
++  uuid: { v4: () => 'upload-uuid-1' },
++  '../db': { prepare: () => ({ get: () => undefined, run: () => {}, all: () => [] }) },
++  '../strapiService': { upsertUpload: () => {}, deleteUpload: async () => {} },
++  '@aws-sdk/client-s3': { S3Client: class { async send() { throw new Error('S3 must not be called in local mode'); } },
++                          PutObjectCommand: class {}, GetObjectCommand: class {}, DeleteObjectCommand: class {} },
++  '@aws-sdk/s3-request-presigner': { getSignedUrl: async () => { throw new Error('S3 must not be called in local mode'); } },
++};
++const originalLoad = Module._load;
++Module._load = function (request, ...rest) {
++  return Object.prototype.hasOwnProperty.call(stubs, request) ? stubs[request] : originalLoad.call(this, request, ...rest);
++};
++
++let uploads, local;
++const TSR = 'TSR20260731160128_4PK5MP2.pl.zip';
++
++test.before(async () => {
++  await new Promise((r) => aiServer.listen(0, '127.0.0.1', r));
++  process.env.AI_SERVICE_URL = `http://127.0.0.1:${aiServer.address().port}`;
++  local = require('../localStorage');
++  uploads = require('../routes/uploads');
++});
++test.after(() => { aiServer.close(); Module._load = originalLoad; fs.rmSync(storageDir, { recursive: true, force: true }); });
++
++const fakeRes = () => ({ code: 200, body: null, status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; }, end() { return this; } });
++
++test('presign returns a signed local URL and never calls S3', async () => {
++  const res = fakeRes();
++  await routes['POST /presign']({ body: { deviceSerialNumber: '4PK5MP2', fileName: TSR, fileType: 'application/zip', fileSize: 1000 } }, res);
++  assert.strictEqual(res.code, 200);
++  assert.match(res.body.uploadUrl, /^http:\/\/localhost:4000\/api\/local-storage\?key=.+&expires=\d+&signature=[0-9a-f]{64}$/);
++  assert.strictEqual(res.body.key, `service-uploads/4PK5MP2/upload-uuid-1-${TSR}`);
++});
++
++test('a valid signed upload is stored; tampered, expired and unsigned uploads are refused', () => {
++  const url = new URL(local.createUploadUrl('service-uploads/X1/a-file.zip'));
++  const q = Object.fromEntries(url.searchParams);
++  const body = Buffer.from('zipbytes');
++  const ok = fakeRes(); local.handleUpload({ query: q, body }, ok);
++  assert.strictEqual(ok.code, 200);
++  assert.strictEqual(fs.readFileSync(path.join(storageDir, 'service-uploads/X1/a-file.zip')).toString(), 'zipbytes');
++
++  const bad = (query, b = body) => { const r = fakeRes(); local.handleUpload({ query, body: b }, r); return r.code; };
++  assert.strictEqual(bad({ ...q, key: 'service-uploads/X1/other.zip' }), 403);           // key tampered
++  assert.strictEqual(bad({ ...q, signature: 'a'.repeat(64) }), 403);                       // wrong signature
++  assert.strictEqual(bad({ ...q, expires: String(Math.floor(Date.now() / 1000) - 10) }), 403); // expired
++  assert.strictEqual(bad({}), 403);                                                        // unsigned
++  assert.strictEqual(bad(q, Buffer.alloc(0)), 400);                                        // empty body
++});
++
++test('storage keys cannot escape the storage folder', () => {
++  for (const key of ['../evil.zip', 'a/../../evil.zip', '/etc/passwd', 'a\\b.zip', '', null]) {
++    assert.strictEqual(local.resolveKey(key), null, String(key));
++  }
++  assert.ok(local.resolveKey('service-uploads/X/ok.zip').startsWith(storageDir));
++});
++
++test('a clean TSR is sent to the AI service as a multipart file with the API key', async () => {
++  const key = `service-uploads/4PK5MP2/up-1-${TSR}`;
++  const full = local.resolveKey(key);
++  fs.mkdirSync(path.dirname(full), { recursive: true });
++  fs.writeFileSync(full, 'PK-fake-zip-bytes');
++  const result = await uploads.triggerAiInvestigation({
++    upload_id: 'up-1', file_name: TSR, s3_key: key, ticket_number: 'T-5', device_serial_number: '4PK5MP2' });
++  assert.strictEqual(result.status, 202);
++  const req = received.find((r) => r.url === '/ingest/upload');
++  assert.strictEqual(req.key, 'shared-secret');
++  assert.match(req.type, /^multipart\/form-data/);
++  for (const piece of [`filename="${TSR}"`, 'PK-fake-zip-bytes', 'name="upload_id"', 'up-1', 'name="expected_service_tag"', '4PK5MP2']) {
++    assert.ok(req.body.includes(piece), `missing ${piece}`);
++  }
++});
++
++test('a stored-path problem is logged, not thrown', async () => {
++  const errors = []; const orig = console.error; console.error = (...a) => errors.push(a.join(' '));
++  try {
++    const r = await uploads.triggerAiInvestigation({ upload_id: 'up-2', file_name: TSR, s3_key: '../escape.zip', device_serial_number: 'X' });
++    assert.strictEqual(r, null);
++  } finally { console.error = orig; }
++  assert.ok(errors.some((e) => e.includes('stored file path is invalid')));
++});

@@ -1,0 +1,21 @@
+{
+  "name": "wecare-upload-api",
+  "version": "1.0.0",
+  "private": true,
+  "description": "WeCare Service Data Upload API - handles presigned AWS S3 uploads and stores metadata in a local SQLite database.",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "dev": "node index.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.629.0",
+    "@aws-sdk/s3-request-presigner": "^3.629.0",
+    "better-sqlite3": "^11.1.2",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "uuid": "^9.0.1"
+  }
+}

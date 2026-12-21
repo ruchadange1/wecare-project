@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WeCare Service Data Upload</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; background:#f3f4f8; color:#1f2430; }
+  .navbar { background:#fff; border-bottom:1px solid #e7e9ef; display:flex; align-items:center; justify-content:space-between; padding:14px 40px; }
+  .brand { display:flex; align-items:center; gap:12px; }
+  .brand-icon { width:38px; height:38px; border-radius:10px; background:linear-gradient(135deg,#4f8cff,#2f6fed); display:flex; align-items:center; justify-content:center; color:#fff; font-size:18px; }
+  .brand-text-title { font-size:17px; font-weight:700; }
+  .brand-text-sub { font-size:11.5px; color:#8a90a3; }
+  .api-status { font-size:12px; padding:5px 12px; border-radius:20px; }
+  .api-status.ok { background:#e6f7ea; color:#1c9b45; }
+  .api-status.down { background:#fdeceb; color:#c53a2f; }
+
+  .page { max-width:600px; margin:0 auto; padding:34px 20px 80px; }
+  .card { background:#fff; border:1px solid #e7e9ef; border-radius:14px; padding:34px 36px 30px; box-shadow:0 1px 3px rgba(20,25,40,.04); }
+  .form-title { text-align:center; font-size:22px; font-weight:700; margin-bottom:10px; }
+  .form-subtitle { text-align:center; font-size:13.5px; color:#8a90a3; line-height:1.55; max-width:480px; margin:0 auto 26px; }
+  .field { margin-bottom:20px; }
+  .field label { display:block; font-size:13.5px; font-weight:600; margin-bottom:8px; }
+  .field label .optional { font-weight:400; color:#9aa0b0; }
+  .field label .required { color:#e0483e; }
+  .field .hint { font-size:11.5px; color:#9aa0b0; margin-top:6px; }
+  .text-input { width:100%; padding:11px 14px; border:1px solid #dcdfe8; border-radius:8px; font-size:14px; outline:none; }
+  .text-input:focus { border-color:#2f6fed; }
+  .dropzone { border:1.5px dashed #c9cde0; border-radius:10px; background:#fbfbfe; padding:28px 20px; text-align:center; cursor:pointer; }
+  .dropzone.drag { border-color:#2f6fed; background:#eef4ff; }
+  .dropzone .dz-main { font-size:14px; color:#6b7180; }
+  .dropzone .dz-main a { color:#2f6fed; font-weight:600; }
+  #file-chip { margin-top:10px; font-size:12.5px; color:#2f6fed; display:none; }
+  .submit-btn { width:100%; padding:13px; background:#2f6fed; color:#fff; border:none; border-radius:9px; font-size:15px; font-weight:600; cursor:pointer; margin-top:22px; }
+  .submit-btn:disabled { background:#a9c0f2; cursor:not-allowed; }
+  .submit-btn:hover:not(:disabled) { background:#2860d6; }
+  .progress-wrap { display:none; margin-top:16px; height:8px; background:#eef0f5; border-radius:6px; overflow:hidden; }
+  .progress-bar { height:100%; width:0%; background:#2f6fed; transition:width .15s ease; }
+  .toast { display:none; margin-top:16px; padding:12px 16px; border-radius:8px; font-size:13px; }
+  .toast.ok { display:block; background:#e8f7ec; color:#1c7a37; border:1px solid #b9e5c4; word-break:break-all; }
+  .toast.err { display:block; background:#fdeceb; color:#c53a2f; border:1px solid #f5c1bb; }
+</style>
+</head>
+<body>
+
+<div class="navbar">
+  <div class="brand">
+    <div class="brand-icon">&#9729;</div>
+    <div><div class="brand-text-title">WeCare</div><div class="brand-text-sub">Service Data Upload</div></div>
+  </div>
+  <div class="api-status" id="api-status">Checking API…</div>
+</div>
+
+<div class="page">
+  <div class="card">
+    <div class="form-title">WeCare Service Data Upload</div>
+    <div class="form-subtitle">Files submitted here upload directly to your AWS S3 bucket via a presigned URL, and the record is saved to the local database.</div>
+
+    <div class="field">
+      <label>Device Serial Number <span class="required">*</span></label>
+      <input type="text" id="in-serial" class="text-input" placeholder="Enter device serial number">
+    </div>
+    <div class="field">
+      <label>Ticket Number <span class="optional">(optional)</span></label>
+      <input type="text" id="in-ticket" class="text-input" placeholder="Enter ticket number (optional)">
+    </div>
+    <div class="field">
+      <label>Service File Upload <span class="required">*</span></label>
+      <div class="dropzone" id="dropzone">
+        <div class="dz-main">Drag &amp; drop a file here or <a href="#">click to browse</a></div>
+      </div>
+      <input type="file" id="file-input" style="display:none">
+      <div id="file-chip"></div>
+      <div class="hint">— Allowed formats: zip, png, txt, pdf, json — max 10 MB</div>
+    </div>
+    <div class="field">
+      <label>Description <span class="optional">(optional)</span></label>
+      <input type="text" id="in-desc" class="text-input" placeholder="Add any additional details about this upload">
+    </div>
+
+    <button class="submit-btn" id="submit-btn">Submit</button>
+    <div class="progress-wrap" id="progress-wrap"><div class="progress-bar" id="progress-bar"></div></div>
+    <div class="toast" id="toast"></div>
+  </div>
+</div>
+
+<script>
+  // Point this at your running backend (see server/.env PORT).
+  const API_BASE = 'http://localhost:4000';
+
+  const statusEl = document.getElementById('api-status');
+  fetch(API_BASE + '/health').then(r => r.json()).then(() => {
+    statusEl.textContent = 'API connected';
+    statusEl.className = 'api-status ok';
+  }).catch(() => {
+    statusEl.textContent = 'API not reachable';
+    statusEl.className = 'api-status down';
+  });
+
+  let selectedFile = null;
+  const dropzone = document.getElementById('dropzone');
+  const fileInput = document.getElementById('file-input');
+  dropzone.addEventListener('click', () => fileInput.click());
+  dropzone.addEventListener('dragover', e => { e.preventDefault(); dropzone.classList.add('drag'); });
+  dropzone.addEventListener('dragleave', () => dropzone.classList.remove('drag'));
+  dropzone.addEventListener('drop', e => {
+    e.preventDefault(); dropzone.classList.remove('drag');
+    if (e.dataTransfer.files.length) handleFile(e.dataTransfer.files[0]);
+  });
+  fileInput.addEventListener('change', e => { if (e.target.files.length) handleFile(e.target.files[0]); });
+
+  function handleFile(file) {
+    selectedFile = file;
+    const chip = document.getElementById('file-chip');
+    chip.style.display = 'block';
+    chip.textContent = `📎 ${file.name} (${fmtSize(file.size)})`;
+  }
+  function fmtSize(bytes) {
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1024*1024) return (bytes/1024).toFixed(1) + ' KB';
+    return (bytes/1024/1024).toFixed(1) + ' MB';
+  }
+
+  document.getElementById('submit-btn').addEventListener('click', async () => {
+    const toast = document.getElementById('toast');
+    toast.className = 'toast';
+    const serial = document.getElementById('in-serial').value.trim();
+    const ticket = document.getElementById('in-ticket').value.trim();
+    const desc = document.getElementById('in-desc').value.trim();
+
+    if (!serial) { toast.className = 'toast err'; toast.textContent = 'Device serial number is required.'; return; }
+    if (!selectedFile) { toast.className = 'toast err'; toast.textContent = 'Please attach a file.'; return; }
+
+    const btn = document.getElementById('submit-btn');
+    const progressWrap = document.getElementById('progress-wrap');
+    const progressBar = document.getElementById('progress-bar');
+    btn.disabled = true;
+    progressWrap.style.display = 'block';
+    progressBar.style.width = '0%';
+
+    try {
+      // Step 1: ask backend for a presigned S3 URL
+      btn.textContent = 'Requesting upload URL…';
+      const presignRes = await fetch(API_BASE + '/api/uploads/presign', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceSerialNumber: serial,
+          fileName: selectedFile.name,
+          fileType: selectedFile.type,
+          fileSize: selectedFile.size,
+        }),
+      });
+      const presignData = await presignRes.json();
+      if (!presignRes.ok) throw new Error(presignData.error || 'Could not get upload URL.');
+
+      // Step 2: upload the file straight to S3 using the presigned URL
+      btn.textContent = 'Uploading to S3…';
+      await uploadWithProgress(presignData.uploadUrl, selectedFile, progressBar);
+
+      // Step 3: confirm the upload so metadata gets saved
+      btn.textContent = 'Saving record…';
+      const confirmRes = await fetch(API_BASE + '/api/uploads/confirm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          uploadId: presignData.uploadId,
+          key: presignData.key,
+          deviceSerialNumber: serial,
+          ticketNumber: ticket,
+          description: desc,
+          fileName: selectedFile.name,
+          mimeType: selectedFile.type,
+          fileSize: selectedFile.size,
+        }),
+      });
+      const record = await confirmRes.json();
+      if (!confirmRes.ok) throw new Error(record.error || 'Could not save the upload record.');
+
+      toast.className = 'toast ok';
+      toast.textContent = `Uploaded successfully. Stored at: ${record.s3_url}`;
+
+      document.getElementById('in-serial').value = '';
+      document.getElementById('in-ticket').value = '';
+      document.getElementById('in-desc').value = '';
+      document.getElementById('file-chip').style.display = 'none';
+      selectedFile = null;
+    } catch (err) {
+      toast.className = 'toast err';
+      toast.textContent = err.message || 'Something went wrong.';
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Submit';
+      progressWrap.style.display = 'none';
+    }
+  });
+
+  function uploadWithProgress(url, file, progressBar) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('PUT', url);
+      xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+      xhr.upload.onprogress = e => {
+        if (e.lengthComputable) progressBar.style.width = ((e.loaded / e.total) * 100) + '%';
+      };
+      xhr.onload = () => (xhr.status >= 200 && xhr.status < 300) ? resolve() : reject(new Error('S3 upload failed (status ' + xhr.status + ')'));
+      xhr.onerror = () => reject(new Error('Network error during S3 upload.'));
+      xhr.send(file);
+    });
+  }
+</script>
+</body>
+</html>

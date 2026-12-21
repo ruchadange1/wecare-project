@@ -1,0 +1,13 @@
+.env
+__pycache__/
+*.pyc
+.pytest_cache/
+venv/
+.venv/
+# Diagnostic data contains customer IPs, account names and domains: never commit it
+data/*.jsonl
+data/summaries/
+data/indexes/
+data/ingested/
+data/jobs.json
+eval/results/

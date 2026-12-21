@@ -1,0 +1,9 @@
+fastapi>=0.110
+uvicorn>=0.27
+python-multipart>=0.0.9   # file uploads (POST /ingest/upload)
+python-dotenv>=1.0
+httpx>=0.27               # FastAPI TestClient (tests)
+pytest>=8.0
+numpy>=1.24               # semantic-index tests
+# Optional, only to re-run eval/embedding_experiment.py (large: pulls in PyTorch):
+# sentence-transformers>=3.0

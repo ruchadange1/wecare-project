@@ -1,0 +1,385 @@
+Record : 1
+Date/Time : Thu Jun 03 2021 13:47:16
+Severity : 2
+Description : Log cleared.
+-----------------------------------------------------------------
+Record : 2
+Date/Time : Sat Jul 10 2021 03:46:04
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 3
+Date/Time : Sat Jul 10 2021 04:20:39
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 4
+Date/Time : Sat Aug 28 2021 17:28:13
+Severity : 4
+Description : The Power Supply Unit (PSU) 2 is not receiving input power because of issues in PSU or cable connections.
+-----------------------------------------------------------------
+Record : 5
+Date/Time : Sat Aug 28 2021 17:28:17
+Severity : 4
+Description : Power supply redundancy is lost.
+-----------------------------------------------------------------
+Record : 6
+Date/Time : Sat Aug 28 2021 17:28:18
+Severity : 2
+Description : The input power for power supply 2 has been restored.
+-----------------------------------------------------------------
+Record : 7
+Date/Time : Sat Aug 28 2021 17:28:22
+Severity : 2
+Description : The power supplies are redundant.
+-----------------------------------------------------------------
+Record : 8
+Date/Time : Sat Aug 28 2021 17:28:28
+Severity : 4
+Description : The Power Supply Unit (PSU) 1 is not receiving input power because of issues in PSU or cable connections.
+-----------------------------------------------------------------
+Record : 9
+Date/Time : Sat Aug 28 2021 17:28:38
+Severity : 2
+Description : The input power for power supply 1 has been restored.
+-----------------------------------------------------------------
+Record : 10
+Date/Time : Sat Oct 23 2021 00:37:43
+Severity : 4
+Description : The Power Supply Unit (PSU) 1 is not receiving input power because of issues in PSU or cable connections.
+-----------------------------------------------------------------
+Record : 11
+Date/Time : Sat Oct 23 2021 00:37:47
+Severity : 4
+Description : Power supply redundancy is lost.
+-----------------------------------------------------------------
+Record : 12
+Date/Time : Sat Oct 23 2021 02:18:53
+Severity : 2
+Description : The input power for power supply 1 has been restored.
+-----------------------------------------------------------------
+Record : 13
+Date/Time : Sat Oct 23 2021 02:18:57
+Severity : 2
+Description : The power supplies are redundant.
+-----------------------------------------------------------------
+Record : 14
+Date/Time : Sat Oct 23 2021 02:20:48
+Severity : 4
+Description : The Power Supply Unit (PSU) 1 is not receiving input power because of issues in PSU or cable connections.
+-----------------------------------------------------------------
+Record : 15
+Date/Time : Sat Oct 23 2021 02:20:52
+Severity : 4
+Description : Power supply redundancy is lost.
+-----------------------------------------------------------------
+Record : 16
+Date/Time : Sat Oct 23 2021 04:15:48
+Severity : 2
+Description : The input power for power supply 1 has been restored.
+-----------------------------------------------------------------
+Record : 17
+Date/Time : Sat Oct 23 2021 04:15:52
+Severity : 2
+Description : The power supplies are redundant.
+-----------------------------------------------------------------
+Record : 18
+Date/Time : Thu Jan 06 2022 08:30:30
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 19
+Date/Time : Thu Jan 06 2022 08:46:50
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 20
+Date/Time : Wed Apr 06 2022 11:04:35
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 21
+Date/Time : Wed Apr 06 2022 11:23:00
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 22
+Date/Time : Tue Jul 05 2022 13:33:35
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 23
+Date/Time : Tue Jul 05 2022 13:55:15
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 24
+Date/Time : Sat Aug 27 2022 22:27:43
+Severity : 4
+Description : The Power Supply Unit (PSU) 2 is not receiving input power because of issues in PSU or cable connections.
+-----------------------------------------------------------------
+Record : 25
+Date/Time : Sat Aug 27 2022 22:27:47
+Severity : 4
+Description : Power supply redundancy is lost.
+-----------------------------------------------------------------
+Record : 26
+Date/Time : Sun Aug 28 2022 00:34:02
+Severity : 2
+Description : The power supplies are redundant.
+-----------------------------------------------------------------
+Record : 27
+Date/Time : Sun Aug 28 2022 00:34:03
+Severity : 2
+Description : The input power for power supply 2 has been restored.
+-----------------------------------------------------------------
+Record : 28
+Date/Time : Sun Aug 28 2022 01:58:28
+Severity : 4
+Description : The Power Supply Unit (PSU) 1 is not receiving input power because of issues in PSU or cable connections.
+-----------------------------------------------------------------
+Record : 29
+Date/Time : Sun Aug 28 2022 01:58:37
+Severity : 4
+Description : Power supply redundancy is lost.
+-----------------------------------------------------------------
+Record : 30
+Date/Time : Sun Aug 28 2022 02:59:28
+Severity : 2
+Description : The input power for power supply 1 has been restored.
+-----------------------------------------------------------------
+Record : 31
+Date/Time : Sun Aug 28 2022 02:59:32
+Severity : 2
+Description : The power supplies are redundant.
+-----------------------------------------------------------------
+Record : 32
+Date/Time : Mon Oct 03 2022 16:10:50
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 33
+Date/Time : Mon Oct 03 2022 16:29:15
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 34
+Date/Time : Sun Jan 01 2023 18:59:23
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 35
+Date/Time : Sun Jan 01 2023 19:40:28
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 36
+Date/Time : Sun Feb 05 2023 02:12:57
+Severity : 4
+Description : The Power Supply Unit (PSU) 1 is not receiving input power because of issues in PSU or cable connections.
+-----------------------------------------------------------------
+Record : 37
+Date/Time : Sun Feb 05 2023 02:13:03
+Severity : 4
+Description : Power supply redundancy is lost.
+-----------------------------------------------------------------
+Record : 38
+Date/Time : Sun Feb 05 2023 02:46:02
+Severity : 2
+Description : The input power for power supply 1 has been restored.
+-----------------------------------------------------------------
+Record : 39
+Date/Time : Sun Feb 05 2023 02:46:03
+Severity : 2
+Description : The power supplies are redundant.
+-----------------------------------------------------------------
+Record : 40
+Date/Time : Sat Feb 18 2023 00:21:32
+Severity : 4
+Description : The Power Supply Unit (PSU) 1 is not receiving input power because of issues in PSU or cable connections.
+-----------------------------------------------------------------
+Record : 41
+Date/Time : Sat Feb 18 2023 00:21:33
+Severity : 4
+Description : Power supply redundancy is lost.
+-----------------------------------------------------------------
+Record : 42
+Date/Time : Sat Feb 18 2023 01:01:42
+Severity : 2
+Description : The input power for power supply 1 has been restored.
+-----------------------------------------------------------------
+Record : 43
+Date/Time : Sat Feb 18 2023 01:01:43
+Severity : 2
+Description : The power supplies are redundant.
+-----------------------------------------------------------------
+Record : 44
+Date/Time : Sun Feb 19 2023 00:30:32
+Severity : 4
+Description : The Power Supply Unit (PSU) 2 is not receiving input power because of issues in PSU or cable connections.
+-----------------------------------------------------------------
+Record : 45
+Date/Time : Sun Feb 19 2023 00:30:33
+Severity : 4
+Description : Power supply redundancy is lost.
+-----------------------------------------------------------------
+Record : 46
+Date/Time : Sun Feb 19 2023 01:00:52
+Severity : 2
+Description : The input power for power supply 2 has been restored.
+-----------------------------------------------------------------
+Record : 47
+Date/Time : Sun Feb 19 2023 01:00:53
+Severity : 2
+Description : The power supplies are redundant.
+-----------------------------------------------------------------
+Record : 48
+Date/Time : Sat Mar 04 2023 00:12:12
+Severity : 4
+Description : The Power Supply Unit (PSU) 2 is not receiving input power because of issues in PSU or cable connections.
+-----------------------------------------------------------------
+Record : 49
+Date/Time : Sat Mar 04 2023 00:12:13
+Severity : 4
+Description : Power supply redundancy is lost.
+-----------------------------------------------------------------
+Record : 50
+Date/Time : Sat Mar 04 2023 00:30:22
+Severity : 2
+Description : The input power for power supply 2 has been restored.
+-----------------------------------------------------------------
+Record : 51
+Date/Time : Sat Mar 04 2023 00:30:23
+Severity : 2
+Description : The power supplies are redundant.
+-----------------------------------------------------------------
+Record : 52
+Date/Time : Sat Apr 01 2023 21:24:13
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 53
+Date/Time : Sat Apr 01 2023 21:25:18
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 54
+Date/Time : Sat Jul 01 2023 07:37:00
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 55
+Date/Time : Sat Jul 01 2023 07:44:35
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 56
+Date/Time : Tue Jul 11 2023 16:34:26
+Severity : 4
+Description : The chassis is open while the power is off.
+-----------------------------------------------------------------
+Record : 57
+Date/Time : Tue Jul 11 2023 16:34:31
+Severity : 2
+Description : The chassis is closed while the power is off.
+-----------------------------------------------------------------
+Record : 58
+Date/Time : Thu Dec 28 2023 12:29:17
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 59
+Date/Time : Thu Dec 28 2023 12:34:37
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 60
+Date/Time : Wed Mar 27 2024 14:51:17
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 61
+Date/Time : Wed Mar 27 2024 14:59:52
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 62
+Date/Time : Tue Jun 25 2024 17:16:37
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 63
+Date/Time : Tue Jun 25 2024 17:24:07
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 64
+Date/Time : Mon Sep 23 2024 19:52:12
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 65
+Date/Time : Mon Sep 23 2024 19:54:22
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 66
+Date/Time : Sun Dec 22 2024 22:09:42
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 67
+Date/Time : Sun Dec 22 2024 22:18:22
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 68
+Date/Time : Sun Mar 23 2025 00:37:02
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 69
+Date/Time : Sun Mar 23 2025 00:40:12
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 70
+Date/Time : Sat Jun 21 2025 03:02:17
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 71
+Date/Time : Sat Jun 21 2025 03:05:37
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 72
+Date/Time : Fri Sep 19 2025 07:10:42
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 73
+Date/Time : Fri Sep 19 2025 07:26:52
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 74
+Date/Time : Thu Dec 18 2025 09:47:32
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 75
+Date/Time : Thu Dec 18 2025 10:22:12
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 76
+Date/Time : Wed Mar 18 2026 11:26:17
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------
+Record : 77
+Date/Time : Wed Mar 18 2026 11:59:57
+Severity : 2
+Description : An unsupported event occurred.
+-----------------------------------------------------------------

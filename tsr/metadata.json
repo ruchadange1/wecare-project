@@ -1,0 +1,16 @@
+{
+	"iDracVersion":"9",
+	"FirmwareVersion":"7.00.00.183",
+	"BuildVersion":"03",
+	"Model":"PowerEdge R740",
+	"ServiceTag":"3CMCMP2",
+	"Entitlement":"",
+	"SARegistrationID":"",
+	"ClientType":"iDRAC",
+	"CollectionDateTime":"2026-07-31 16:15:16.000+000",
+	"Make":"Dell Inc.",
+	"OSName":"",
+	"DeviceSystemId":"0x0715",
+	"HostName":"",
+	"System Generation":"14G Monolithic"
+}

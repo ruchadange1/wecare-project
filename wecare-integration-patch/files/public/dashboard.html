@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WeCare Support Agent Dashboard</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; background:#f3f4f8; color:#1f2430; }
+  .navbar { background:#fff; border-bottom:1px solid #e7e9ef; display:flex; align-items:center; justify-content:space-between; padding:14px 40px; }
+  .brand { display:flex; align-items:center; gap:12px; }
+  .brand-icon { width:38px; height:38px; border-radius:10px; background:linear-gradient(135deg,#4f8cff,#2f6fed); display:flex; align-items:center; justify-content:center; color:#fff; font-size:18px; }
+  .brand-text-title { font-size:17px; font-weight:700; }
+  .brand-text-sub { font-size:11.5px; color:#8a90a3; }
+  .api-status { font-size:12px; padding:5px 12px; border-radius:20px; }
+  .api-status.ok { background:#e6f7ea; color:#1c9b45; }
+  .api-status.down { background:#fdeceb; color:#c53a2f; }
+
+  .layout { display:flex; height:calc(100vh - 65px); }
+  .main { flex:1; overflow-y:auto; padding:24px 28px; }
+  .toolbar { display:flex; gap:12px; margin-bottom:18px; flex-wrap:wrap; align-items:center; }
+  .search-input { flex:1; min-width:220px; padding:10px 14px; border:1px solid #dcdfe8; border-radius:8px; font-size:13.5px; outline:none; background:#fff; }
+  .search-input:focus { border-color:#2f6fed; }
+  select.filter { padding:10px 12px; border:1px solid #dcdfe8; border-radius:8px; font-size:13px; background:#fff; }
+  .refresh-btn { padding:10px 16px; border:1px solid #dcdfe8; border-radius:8px; background:#fff; font-size:13px; font-weight:600; cursor:pointer; color:#2f6fed; }
+  .refresh-btn:hover { background:#eef4ff; }
+  .count-pill { font-size:12px; color:#8a90a3; margin-bottom:12px; }
+
+  table { width:100%; border-collapse:collapse; background:#fff; border-radius:12px; overflow:hidden; box-shadow:0 1px 3px rgba(20,25,40,.04); }
+  thead th { text-align:left; font-size:11.5px; text-transform:uppercase; letter-spacing:.03em; color:#8a90a3; padding:12px 16px; border-bottom:1px solid #e7e9ef; background:#fafbfd; }
+  tbody td { padding:13px 16px; font-size:13.5px; border-bottom:1px solid #f0f1f6; vertical-align:top; }
+  tbody tr:hover { background:#f8faff; cursor:pointer; }
+  tbody tr.selected { background:#eef4ff; }
+  tbody tr:last-child td { border-bottom:none; }
+  .mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12.5px; color:#4a5063; }
+  .badge { display:inline-block; padding:3px 9px; border-radius:20px; font-size:11px; font-weight:600; }
+  .badge.clean { background:#e6f7ea; color:#1c9b45; }
+  .badge.flagged { background:#fff4e0; color:#b3760a; }
+  .badge.quarantined { background:#fdeceb; color:#c53a2f; }
+  .badge.pending { background:#eef0f5; color:#6b7180; }
+  .badge.infected { background:#fdeceb; color:#c53a2f; }
+  .file-link { color:#2f6fed; text-decoration:none; }
+  .file-link:hover { text-decoration:underline; }
+  .del-btn { border:none; background:none; color:#c53a2f; cursor:pointer; font-size:12px; font-weight:600; }
+  .empty-state { text-align:center; padding:60px 20px; color:#8a90a3; font-size:13.5px; }
+
+  /* Chat side panel */
+  .chat-panel { width:380px; min-width:340px; background:#fff; border-left:1px solid #e7e9ef; display:flex; flex-direction:column; }
+  .chat-header { padding:16px 18px; border-bottom:1px solid #e7e9ef; }
+  .chat-header .title { font-size:14.5px; font-weight:700; display:flex; align-items:center; gap:7px; }
+  .chat-header .sub { font-size:11.5px; color:#8a90a3; margin-top:4px; }
+  .chat-context { margin:12px 18px 0; padding:9px 12px; background:#eef4ff; border-radius:8px; font-size:12px; color:#2f6fed; display:none; }
+  .chat-context .clear { float:right; cursor:pointer; color:#8a90a3; font-weight:600; }
+  .chat-messages { flex:1; overflow-y:auto; padding:16px 18px; display:flex; flex-direction:column; gap:12px; }
+  .msg { max-width:88%; padding:10px 13px; border-radius:12px; font-size:13.3px; line-height:1.5; white-space:pre-wrap; }
+  .msg.user { align-self:flex-end; background:#2f6fed; color:#fff; border-bottom-right-radius:3px; }
+  .msg.assistant { align-self:flex-start; background:#f0f1f6; color:#1f2430; border-bottom-left-radius:3px; }
+  .msg.error { align-self:flex-start; background:#fdeceb; color:#c53a2f; }
+  .msg.typing { align-self:flex-start; background:#f0f1f6; color:#8a90a3; font-style:italic; }
+  .chat-empty { text-align:center; color:#9aa0b0; font-size:12.5px; margin-top:24px; padding:0 10px; line-height:1.6; }
+  .chat-input-row { display:flex; gap:8px; padding:14px 18px; border-top:1px solid #e7e9ef; }
+  .chat-input { flex:1; padding:10px 13px; border:1px solid #dcdfe8; border-radius:20px; font-size:13px; outline:none; resize:none; max-height:90px; }
+  .chat-input:focus { border-color:#2f6fed; }
+  .chat-send { width:38px; height:38px; border-radius:50%; background:#2f6fed; color:#fff; border:none; cursor:pointer; font-size:15px; flex-shrink:0; }
+  .chat-send:disabled { background:#a9c0f2; cursor:not-allowed; }
+
+  /* Detail drawer */
+  .drawer-backdrop { display:none; position:fixed; inset:0; background:rgba(20,25,40,.35); z-index:10; }
+  .drawer-backdrop.open { display:block; }
+  .drawer { position:fixed; top:0; right:0; height:100%; width:380px; background:#fff; box-shadow:-4px 0 20px rgba(20,25,40,.1); z-index:11; transform:translateX(100%); transition:transform .2s ease; padding:22px 24px; overflow-y:auto; }
+  .drawer.open { transform:translateX(0); }
+  .drawer-close { float:right; border:none; background:none; font-size:18px; cursor:pointer; color:#8a90a3; }
+  .drawer h3 { font-size:17px; margin-bottom:18px; }
+  .drawer-row { margin-bottom:14px; }
+  .drawer-row label { display:block; font-size:11px; text-transform:uppercase; color:#9aa0b0; letter-spacing:.03em; margin-bottom:3px; }
+  .drawer-row div { font-size:13.5px; word-break:break-all; }
+  .drawer-actions { display:flex; gap:10px; margin-top:20px; }
+  .drawer-actions button { flex:1; padding:10px; border-radius:8px; font-size:13px; font-weight:600; cursor:pointer; border:1px solid #dcdfe8; background:#fff; }
+  .drawer-actions .ask-ai { background:#2f6fed; color:#fff; border-color:#2f6fed; }
+  .drawer-actions .delete { color:#c53a2f; }
+
+  /* AI Investigation panel (see ai-investigation.js) */
+  .drawer { width:560px; max-width:100%; }
+  #ai-investigation, #ai-investigation div { word-break:normal; overflow-wrap:anywhere; }
+  .ai-panel { font-size:13px; }
+  .ai-header { display:flex; align-items:center; gap:8px; margin-bottom:6px; }
+  .ai-method { font-size:11.5px; padding:3px 8px; border-radius:10px; background:#eef4ff; color:#2f6fed; }
+  .ai-sev { font-size:11px; font-weight:700; text-transform:uppercase; padding:3px 8px; border-radius:10px; }
+  .ai-sev-critical { background:#fdeceb; color:#c53a2f; } .ai-sev-warning { background:#fff4e0; color:#b26a00; }
+  .ai-sev-info { background:#eef1f6; color:#5a6175; } .ai-sev-none { background:#e6f7ea; color:#1c9b45; }
+  .ai-summary { background:#f7f8fb; border-left:3px solid #2f6fed; padding:10px 12px; margin:10px 0; line-height:1.5; }
+  .ai-section { margin-top:14px; } .ai-section-title { font-size:11px; text-transform:uppercase; color:#9aa0b0; letter-spacing:.03em; margin-bottom:6px; cursor:default; }
+  .ai-hint { text-transform:none; color:#b0b5c3; font-size:11px; }
+  .ai-finding { border:1px solid #e7e9ef; border-radius:8px; padding:8px 10px; margin-bottom:6px; }
+  .ai-finding summary { cursor:pointer; } .ai-finding-title { font-weight:600; }
+  .ai-finding-body { margin-top:8px; } .ai-meta { color:#8a90a3; font-size:12px; margin:6px 0; }
+  .ai-evidence { border-top:1px dashed #e7e9ef; padding-top:6px; margin-top:6px; }
+  .ai-evidence-head { font-size:11.5px; color:#8a90a3; } .ai-evidence-msg { margin:2px 0 4px; }
+  .ai-ref-meta { font-size:11px; color:#8a90a3; }
+  .ai-excerpt, .ai-source-body { background:#f3f4f8; padding:6px 8px; border-radius:6px; font-size:11.5px; white-space:pre-wrap; max-height:220px; overflow:auto; margin:4px 0; }
+  .ai-source, .ai-retry { font-size:11.5px; border:1px solid #dcdfe8; background:#fff; border-radius:6px; padding:3px 8px; cursor:pointer; color:#2f6fed; }
+  .ai-suggestions { background:#fbf8ff; border:1px dashed #c9b8f0; border-radius:8px; padding:8px 10px; }
+  .ai-tag { font-size:10.5px; background:#eef1f6; color:#5a6175; border-radius:8px; padding:1px 6px; margin-left:4px; }
+  .ai-chip { display:inline-block; background:#f3f4f8; border-radius:6px; padding:2px 6px; margin:2px; font-size:11.5px; }
+  .ai-steps, .ai-timeline { padding-left:18px; } .ai-steps li, .ai-timeline li { margin-bottom:4px; }
+  .ai-warning { background:#fff4e0; color:#8a5300; padding:6px 8px; border-radius:6px; margin:6px 0; font-size:12px; }
+  .ai-state { padding:10px; border-radius:8px; font-size:12.5px; } .ai-state-loading { background:#eef4ff; color:#2f6fed; }
+  .ai-state-error { background:#fdeceb; color:#c53a2f; } .ai-state-muted { background:#f3f4f8; color:#5a6175; }
+</style>
+</head>
+<body>
+
+<div class="navbar">
+  <div class="brand">
+    <div class="brand-icon">&#128737;</div>
+    <div><div class="brand-text-title">WeCare</div><div class="brand-text-sub">Support Agent Dashboard</div></div>
+  </div>
+  <div class="api-status" id="api-status">Checking API…</div>
+</div>
+
+<div class="layout">
+  <div class="main">
+    <div class="toolbar">
+      <input type="text" class="search-input" id="search" placeholder="Search by serial, customer, ticket, or file name…">
+      <select class="filter" id="filter-status">
+        <option value="">All statuses</option>
+        <option value="clean">Clean</option>
+        <option value="flagged">Flagged</option>
+        <option value="quarantined">Quarantined</option>
+      </select>
+      <select class="filter" id="filter-scan">
+        <option value="">All scans</option>
+        <option value="pending">Scan pending</option>
+        <option value="clean">Scan clean</option>
+        <option value="infected">Scan infected</option>
+      </select>
+      <button class="refresh-btn" id="refresh-btn">↻ Refresh</button>
+    </div>
+    <div class="count-pill" id="count-pill"></div>
+    <table>
+      <thead>
+        <tr>
+          <th>Serial</th><th>Customer</th><th>Ticket</th><th>File</th>
+          <th>Status</th><th>Scan</th><th>Uploaded</th><th></th>
+        </tr>
+      </thead>
+      <tbody id="table-body"></tbody>
+    </table>
+    <div class="empty-state" id="empty-state" style="display:none;">No uploads match your filters.</div>
+  </div>
+
+  <div class="chat-panel">
+    <div class="chat-header">
+      <div class="title">✨ AI Assistant</div>
+      <div class="sub">Answers using the upload records shown on this dashboard.</div>
+    </div>
+    <div class="chat-context" id="chat-context">
+      Focused on: <span id="chat-context-label"></span>
+      <span class="clear" id="chat-context-clear">clear ✕</span>
+    </div>
+    <div class="chat-messages" id="chat-messages">
+      <div class="chat-empty" id="chat-empty">Ask about a specific ticket, or a general question like "any uploads still pending scan?"</div>
+    </div>
+    <div class="chat-input-row">
+      <textarea class="chat-input" id="chat-input" rows="1" placeholder="Ask the assistant…"></textarea>
+      <button class="chat-send" id="chat-send">➤</button>
+    </div>
+  </div>
+</div>
+
+<div class="drawer-backdrop" id="drawer-backdrop"></div>
+<div class="drawer" id="drawer">
+  <button class="drawer-close" id="drawer-close">✕</button>
+  <h3>Upload details</h3>
+  <div id="drawer-body"></div>
+</div>
+
+<script src="ai-investigation.js"></script>
+<script>
+  // Point this at your running backend (see server/.env PORT).
+  const API_BASE = 'http://localhost:4000';
+
+  const statusEl = document.getElementById('api-status');
+  fetch(API_BASE + '/health').then(r => r.json()).then(() => {
+    statusEl.textContent = 'API connected';
+    statusEl.className = 'api-status ok';
+  }).catch(() => {
+    statusEl.textContent = 'API not reachable';
+    statusEl.className = 'api-status down';
+  });
+
+  let uploads = [];
+  let selectedUpload = null; // record the chat is currently focused on
+
+  async function loadUploads() {
+    const tbody = document.getElementById('table-body');
+    tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:#8a90a3;padding:30px;">Loading…</td></tr>';
+    try {
+      const res = await fetch(API_BASE + '/api/uploads');
+      uploads = await res.json();
+      renderTable();
+    } catch (err) {
+      tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:#c53a2f;padding:30px;">Could not load uploads. Is the backend running?</td></tr>';
+    }
+  }
+
+  function filteredUploads() {
+    const q = document.getElementById('search').value.trim().toLowerCase();
+    const statusF = document.getElementById('filter-status').value;
+    const scanF = document.getElementById('filter-scan').value;
+    return uploads.filter(u => {
+      if (statusF && u.upload_status !== statusF) return false;
+      if (scanF && u.scan_status !== scanF) return false;
+      if (!q) return true;
+      return [u.device_serial_number, u.customer_number, u.ticket_number, u.file_name]
+        .filter(Boolean).some(v => v.toLowerCase().includes(q));
+    });
+  }
+
+  function renderTable() {
+    const rows = filteredUploads();
+    const tbody = document.getElementById('table-body');
+    const empty = document.getElementById('empty-state');
+    document.getElementById('count-pill').textContent = `${rows.length} of ${uploads.length} upload(s)`;
+
+    if (!rows.length) {
+      tbody.innerHTML = '';
+      empty.style.display = 'block';
+      return;
+    }
+    empty.style.display = 'none';
+
+    tbody.innerHTML = rows.map(u => `
+      <tr data-id="${u.upload_id}" class="${selectedUpload && selectedUpload.upload_id === u.upload_id ? 'selected' : ''}">
+        <td class="mono">${escapeHtml(u.device_serial_number)}</td>
+        <td class="mono">${escapeHtml(u.customer_number || '—')}</td>
+        <td>${escapeHtml(u.ticket_number || '—')}</td>
+        <td><a class="file-link" href="${escapeHtml(u.s3_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${escapeHtml(u.file_name)}</a></td>
+        <td><span class="badge ${u.upload_status}">${u.upload_status}</span></td>
+        <td><span class="badge ${u.scan_status}">${u.scan_status}</span></td>
+        <td>${fmtDate(u.created_at)}</td>
+        <td><button class="del-btn" data-id="${u.upload_id}">Delete</button></td>
+      </tr>
+    `).join('');
+
+    tbody.querySelectorAll('tr').forEach(tr => {
+      tr.addEventListener('click', () => openDrawer(tr.dataset.id));
+    });
+    tbody.querySelectorAll('.del-btn').forEach(btn => {
+      btn.addEventListener('click', (e) => { e.stopPropagation(); deleteUpload(btn.dataset.id); });
+    });
+  }
+
+  function fmtDate(iso) {
+    if (!iso) return '—';
+    const d = new Date(iso.includes('Z') || iso.includes('+') ? iso : iso + 'Z');
+    return d.toLocaleString(undefined, { month:'short', day:'numeric', hour:'2-digit', minute:'2-digit' });
+  }
+  function escapeHtml(str) {
+    return String(str ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+
+  document.getElementById('search').addEventListener('input', renderTable);
+  document.getElementById('filter-status').addEventListener('change', renderTable);
+  document.getElementById('filter-scan').addEventListener('change', renderTable);
+  document.getElementById('refresh-btn').addEventListener('click', loadUploads);
+
+  // ---- Drawer ----
+  function openDrawer(uploadId) {
+    const u = uploads.find(x => x.upload_id === uploadId);
+    if (!u) return;
+    document.getElementById('drawer-body').innerHTML = `
+      <div class="drawer-row"><label>Device serial</label><div class="mono">${escapeHtml(u.device_serial_number)}</div></div>
+      <div class="drawer-row"><label>Customer number</label><div class="mono">${escapeHtml(u.customer_number || '—')}</div></div>
+      <div class="drawer-row"><label>Ticket number</label><div>${escapeHtml(u.ticket_number || '—')}</div></div>
+      <div class="drawer-row"><label>Description</label><div>${escapeHtml(u.description || '—')}</div></div>
+      <div class="drawer-row"><label>File</label><div><a class="file-link" href="${escapeHtml(u.s3_url)}" target="_blank" rel="noopener">${escapeHtml(u.file_name)}</a></div></div>
+      <div class="drawer-row"><label>Status / Scan</label><div><span class="badge ${u.upload_status}">${u.upload_status}</span> &nbsp; <span class="badge ${u.scan_status}">${u.scan_status}</span></div></div>
+      <div class="drawer-row"><label>Uploaded</label><div>${fmtDate(u.created_at)}</div></div>
+      <div class="drawer-row"><label>AI investigation (automatic)</label><div id="ai-investigation"></div></div>
+      <div class="drawer-actions">
+        <button class="ask-ai" id="drawer-ask-ai">Ask AI about this</button>
+        <button class="delete" id="drawer-delete">Delete</button>
+      </div>
+    `;
+    document.getElementById('drawer').classList.add('open');
+    document.getElementById('drawer-backdrop').classList.add('open');
+    AIInvestigation.load(document.getElementById('ai-investigation'), u, API_BASE);
+    document.getElementById('drawer-ask-ai').addEventListener('click', () => {
+      focusChatOn(u);
+      closeDrawer();
+      document.getElementById('chat-input').focus();
+    });
+    document.getElementById('drawer-delete').addEventListener('click', () => { deleteUpload(u.upload_id); closeDrawer(); });
+  }
+  function closeDrawer() {
+    document.getElementById('drawer').classList.remove('open');
+    document.getElementById('drawer-backdrop').classList.remove('open');
+  }
+  document.getElementById('drawer-close').addEventListener('click', closeDrawer);
+  document.getElementById('drawer-backdrop').addEventListener('click', closeDrawer);
+
+  async function deleteUpload(uploadId) {
+    if (!confirm('Delete this upload? This removes the S3 file and the database record.')) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/uploads/${uploadId}`, { method: 'DELETE' });
+      if (!res.ok) throw new Error();
+      if (selectedUpload && selectedUpload.upload_id === uploadId) clearChatContext();
+      await loadUploads();
+    } catch {
+      alert('Could not delete this upload.');
+    }
+  }
+
+  // ---- Chat ----
+  let chatHistory = [];
+
+  function focusChatOn(u) {
+    selectedUpload = u;
+    document.getElementById('chat-context').style.display = 'block';
+    document.getElementById('chat-context-label').textContent =
+      `${u.device_serial_number}${u.ticket_number ? ' · Ticket ' + u.ticket_number : ''}`;
+    renderTable();
+  }
+  function clearChatContext() {
+    selectedUpload = null;
+    document.getElementById('chat-context').style.display = 'none';
+    renderTable();
+  }
+  document.getElementById('chat-context-clear').addEventListener('click', clearChatContext);
+
+  function addMessage(role, text) {
+    const wrap = document.getElementById('chat-messages');
+    document.getElementById('chat-empty').style.display = 'none';
+    const div = document.createElement('div');
+    div.className = `msg ${role}`;
+    div.textContent = text;
+    wrap.appendChild(div);
+    wrap.scrollTop = wrap.scrollHeight;
+    return div;
+  }
+
+  async function sendChat() {
+    const input = document.getElementById('chat-input');
+    const message = input.value.trim();
+    if (!message) return;
+    input.value = '';
+    autosize(input);
+
+    addMessage('user', message);
+    chatHistory.push({ role: 'user', content: message });
+    const typing = addMessage('typing', 'Thinking…');
+
+    const sendBtn = document.getElementById('chat-send');
+    sendBtn.disabled = true;
+
+    try {
+      const res = await fetch(API_BASE + '/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message,
+          history: chatHistory.slice(0, -1),
+          uploadId: selectedUpload ? selectedUpload.upload_id : undefined,
+        }),
+      });
+      const data = await res.json();
+      typing.remove();
+      if (!res.ok) throw new Error(data.error || 'The assistant is unavailable.');
+      addMessage('assistant', data.reply);
+      chatHistory.push({ role: 'assistant', content: data.reply });
+    } catch (err) {
+      typing.remove();
+      addMessage('error', err.message || 'Something went wrong.');
+    } finally {
+      sendBtn.disabled = false;
+    }
+  }
+
+  function autosize(el) {
+    el.style.height = 'auto';
+    el.style.height = Math.min(el.scrollHeight, 90) + 'px';
+  }
+
+  document.getElementById('chat-input').addEventListener('input', (e) => autosize(e.target));
+  document.getElementById('chat-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); }
+  });
+  document.getElementById('chat-send').addEventListener('click', sendChat);
+
+  loadUploads();
+</script>
+</body>
+</html>
