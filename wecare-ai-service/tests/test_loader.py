@@ -39,6 +39,8 @@ class LoaderTests(unittest.TestCase):
         self.assertTrue(report.warnings)
         self.assertIsNone(store.get(e["chunk_id"]).severity)
 
-    def test_missing_file_raises_clear_error(self):
-        with self.assertRaises(FileNotFoundError):
-            load_chunks("does/not/exist.jsonl")
+    def test_missing_file_returns_empty_store(self):
+        """A missing base chunks file is a fresh install, not an error."""
+        store, report = load_chunks("does/not/exist.jsonl")
+        self.assertEqual(len(store), 0)
+        self.assertEqual(store.datasets(), [])

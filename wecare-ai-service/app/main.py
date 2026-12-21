@@ -54,8 +54,11 @@ async def lifespan(app: FastAPI):
     app.state.validation = report
     if not config.API_KEY:
         logger.warning("AI_SERVICE_API_KEY is not set: the API is UNAUTHENTICATED (local development only)")
-    logger.info("Ready: %d chunks, %d TSRs, LLM provider=%s",
-                len(store), len(store.datasets()), config.LLM_PROVIDER)
+    if config.LLM_PROVIDER not in ("ollama", "extractive"):
+        logger.error("Unsupported LLM_PROVIDER '%s'. Set LLM_PROVIDER=ollama in .env.", config.LLM_PROVIDER)
+    logger.info("Ready: %d chunks, %d TSRs, LLM provider=%s, semantic=%s",
+                len(store), len(store.datasets()), config.LLM_PROVIDER,
+                "enabled" if config.SEMANTIC_RETRIEVAL else "disabled")
     yield
 
 
@@ -105,6 +108,63 @@ def health(request: Request):
         "llm_role": config.LLM_ROLE,
         "auth": "enabled" if config.API_KEY else "DISABLED",
     }
+
+
+@app.get("/ready")
+def ready(request: Request):
+    """Readiness check: verifies BGE model, Ollama connectivity and the configured model.
+
+    Returns 200 when all required services are available.
+    Returns 503 with a details object listing what is not ready.
+    """
+    import urllib.request as _req
+    import urllib.error as _err
+
+    issues: dict = {}
+
+    # 1. BGE embedding model
+    if config.SEMANTIC_RETRIEVAL:
+        from app.semantic import get_runtime_embedder
+        embedder, err = get_runtime_embedder()
+        if embedder is None:
+            issues["bge_model"] = err or "unavailable"
+        else:
+            issues["bge_model"] = "ok"
+    else:
+        issues["bge_model"] = "disabled"
+
+    # 2. Ollama connectivity
+    if config.LLM_PROVIDER == "ollama":
+        ollama_ok = False
+        model_ok = False
+        try:
+            with _req.urlopen(f"{config.OLLAMA_URL}/api/tags", timeout=5) as resp:
+                data = json.loads(resp.read().decode())
+                ollama_ok = True
+                available = [m.get("name", "") for m in data.get("models", [])]
+                model_ok = any(
+                    config.OLLAMA_MODEL == m or config.OLLAMA_MODEL == m.split(":")[0]
+                    for m in available
+                )
+                issues["ollama"] = "ok"
+                issues["ollama_model"] = "ok" if model_ok else f"model '{config.OLLAMA_MODEL}' not found in {available}"
+        except _err.URLError as exc:
+            issues["ollama"] = f"unreachable: {exc}"
+            issues["ollama_model"] = "unknown (Ollama unreachable)"
+        except Exception as exc:
+            issues["ollama"] = f"error: {exc}"
+            issues["ollama_model"] = "unknown"
+    else:
+        issues["ollama"] = "not configured"
+        issues["ollama_model"] = "not configured"
+
+    # 3. API key
+    issues["auth"] = "enabled" if config.API_KEY else "DISABLED (set AI_SERVICE_API_KEY)"
+
+    not_ready = [k for k, v in issues.items() if isinstance(v, str) and v not in ("ok", "disabled", "not configured") and not v.startswith("DISABLED")]
+    if not_ready:
+        return JSONResponse(status_code=503, content={"ready": False, "details": issues})
+    return {"ready": True, "details": issues}
 
 
 @app.get("/datasets", dependencies=AUTH)

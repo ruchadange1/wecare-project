@@ -1,14 +1,11 @@
 """Phase 5 - turn selected evidence into a structured investigation.
 
-Providers (chosen by LLM_PROVIDER in .env):
-  extractive - no LLM. Deterministic, rule-based baseline. Always available,
-               used for tests, offline demos, and as the comparison point that
-               proves whether the LLM adds value.
-  anthropic  - hosted Claude via HTTPS (stdlib urllib, no SDK needed)
-  ollama     - local model via the Ollama HTTP API
+Providers:
+  ollama     - local Qwen model via the Ollama HTTP API (production)
+  extractive - deterministic rule-based baseline (evaluation and tests only)
 
-All providers return the SAME JSON contract (MODEL_OUTPUT_CONTRACT below), and
-all output goes through citations.validate_model_output afterwards.
+All providers go through citations.validate_model_output afterwards.
+Anthropic and OpenAI-compatible execution paths have been removed.
 """
 import json
 import logging
@@ -155,27 +152,13 @@ def _post_json(url: str, payload: dict, headers: Dict[str, str]) -> dict:
         raise LLMError(f"LLM unreachable: {exc}") from exc
 
 
-def call_anthropic(messages: List[dict], system: str = None, schema: dict = None) -> str:
-    if not config.ANTHROPIC_API_KEY:
-        raise LLMError("ANTHROPIC_API_KEY is not set in wecare-ai-service/.env")
-    if not config.ANTHROPIC_MODEL:
-        raise LLMError("ANTHROPIC_MODEL is not set in wecare-ai-service/.env")
-    data = _post_json(
-        "https://api.anthropic.com/v1/messages",
-        {"model": config.ANTHROPIC_MODEL, "max_tokens": 4000, "temperature": 0,
-         "system": system or SYSTEM_PROMPT, "messages": messages},
-        {"x-api-key": config.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01"},
-    )
-    return "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
-
-
 def call_ollama(messages: List[dict], system: str = None, schema: dict = None) -> str:
     if not config.OLLAMA_MODEL:
         raise LLMError("OLLAMA_MODEL is not set in wecare-ai-service/.env")
     data = _post_json(
         f"{config.OLLAMA_URL.rstrip('/')}/api/chat",
         {"model": config.OLLAMA_MODEL, "stream": False,
-         "format": schema or OUTPUT_SCHEMA,  # schema-enforced JSON (structured outputs)
+         "format": schema or OUTPUT_SCHEMA,
          "keep_alive": config.OLLAMA_KEEP_ALIVE,
          "options": {"temperature": 0, "num_ctx": config.OLLAMA_NUM_CTX,
                      "num_predict": config.OLLAMA_NUM_PREDICT},
@@ -185,38 +168,21 @@ def call_ollama(messages: List[dict], system: str = None, schema: dict = None) -
     return data.get("message", {}).get("content", "")
 
 
-def call_openai_compatible(messages: List[dict], system: str = None, schema: dict = None) -> str:
-    """Any OpenAI-compatible /chat/completions endpoint: vLLM, LM Studio, Ollama's
-    /v1 API, or a company gateway. One adapter covers most private deployments."""
-    if not config.OPENAI_COMPAT_BASE_URL or not config.OPENAI_COMPAT_MODEL:
-        raise LLMError("OPENAI_COMPAT_BASE_URL and OPENAI_COMPAT_MODEL must be set in .env")
-    headers = {"Authorization": f"Bearer {config.OPENAI_COMPAT_API_KEY}"} if config.OPENAI_COMPAT_API_KEY else {}
-    data = _post_json(
-        f"{config.OPENAI_COMPAT_BASE_URL.rstrip('/')}/chat/completions",
-        {"model": config.OPENAI_COMPAT_MODEL, "temperature": 0, "max_tokens": 4000,
-         "messages": [{"role": "system", "content": system or SYSTEM_PROMPT}, *messages]},
-        headers,
-    )
-    try:
-        return data["choices"][0]["message"]["content"] or ""
-    except (KeyError, IndexError, TypeError):
-        raise LLMError("Unexpected response shape from the OpenAI-compatible endpoint") from None
-
-
-PROVIDERS = {"anthropic": call_anthropic, "ollama": call_ollama, "openai_compatible": call_openai_compatible}
+PROVIDERS = {"ollama": call_ollama}
 
 
 def model_name() -> str:
-    return {"anthropic": config.ANTHROPIC_MODEL, "ollama": config.OLLAMA_MODEL,
-            "openai_compatible": config.OPENAI_COMPAT_MODEL}.get(
-        config.LLM_PROVIDER, "rule-based")
+    return config.OLLAMA_MODEL if config.LLM_PROVIDER == "ollama" else "rule-based"
 
 
 def call_llm(messages: List[dict], system: str = None, schema: dict = None) -> str:
-    try:
-        provider = PROVIDERS[config.LLM_PROVIDER]
-    except KeyError:
-        raise LLMError(f"Unknown LLM_PROVIDER '{config.LLM_PROVIDER}'") from None
+    """Call the configured LLM. Only 'ollama' is supported in production."""
+    provider = PROVIDERS.get(config.LLM_PROVIDER)
+    if provider is None:
+        raise LLMError(
+            f"LLM_PROVIDER '{config.LLM_PROVIDER}' is not supported. "
+            f"Set LLM_PROVIDER=ollama in your .env file."
+        )
     return provider(messages, system=system, schema=schema)
 
 

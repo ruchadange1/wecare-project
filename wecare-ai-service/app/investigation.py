@@ -329,7 +329,16 @@ class InvestigationEngine:
         return sorted(events, key=lambda e: e["timestamp"])
 
     def _retrieve_semantic(self, service_tag: str, source_tsr: str, notes: List[str]) -> list:
-        """Ticket-scoped embedding search. Never claims 'used' unless this path ran."""
+        """Ticket-scoped embedding search.
+
+        Production behavior (SEMANTIC_RETRIEVAL=true):
+          - Failure is explicit: sets _semantic_status='unavailable' and records the reason.
+          - The investigation continues with rule-based evidence only, but the method label
+            and limitations section clearly reflect that semantic search did not run.
+
+        Evaluation/test behavior (SEMANTIC_RETRIEVAL=false):
+          - Returns [] with status 'disabled'. No failure is recorded.
+        """
         self._semantic_status = "disabled"
         self._semantic_chunks_added = 0
         if not config.SEMANTIC_RETRIEVAL:
@@ -342,10 +351,8 @@ class InvestigationEngine:
             self.embedder = embedder
         if embedder is None:
             self._semantic_status = "unavailable"
-            detail = f" ({err})" if err and err not in ("disabled",) else ""
-            notes.append(
-                "Embedding retrieval was unavailable" + detail
-                + "; evidence was selected by rules only.")
+            reason = f"BGE model unavailable: {err}" if err and err not in ("disabled",) else "BGE model unavailable"
+            notes.append(f"Semantic retrieval failed — {reason}. Evidence selected by rules only.")
             return []
         try:
             from app.semantic import INDEX_DIR, SemanticIndex
@@ -356,7 +363,7 @@ class InvestigationEngine:
         except Exception as exc:
             self._semantic_status = "unavailable"
             logger.warning("Semantic retrieval failed: %s", exc)
-            notes.append("Embedding retrieval failed; evidence was selected by rules only.")
+            notes.append(f"Semantic retrieval failed ({type(exc).__name__}). Evidence selected by rules only.")
             return []
 
     # --------------------------------------------------------------- public API
@@ -493,7 +500,8 @@ class InvestigationEngine:
                     f"LLM: {config.LLM_PROVIDER} / {model_name()}"
                     + (" + rule-based coverage check" if self._coverage_added else "")
                     if config.LLM_ROLE == "full" else
-                    f"LLM report: {config.LLM_PROVIDER} / {model_name()}"),
+                    f"LLM report: {config.LLM_PROVIDER} / {model_name()}"
+                    + (" [semantic unavailable]" if self._semantic_status == "unavailable" else "")),
                 "report_source": report_source if llm_used else "fallback",
                 "llm_role": config.LLM_ROLE if config.LLM_PROVIDER != "extractive" else None,
                 "ai_suggestions": self._suggestion_report.to_dict() if self._suggestion_report else None,

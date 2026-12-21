@@ -218,6 +218,20 @@ def ingest(engine, jobs: JobStore, job_id: str, zip_path: Path, file_name: str,
         else:
             jobs.update(job_id, status="parsing")
             parsed = run_parser(zip_path, name)
+            service_tag = parsed.service_tag
+
+            # ── Device identity check BEFORE persisting ──────────────────────
+            # Reject the TSR if it belongs to a different device than expected.
+            # This check runs before engine.add_tsr() so a mismatch never
+            # writes any data to the store.
+            if expected_service_tag and expected_service_tag.strip().upper() != service_tag.upper():
+                raise IngestError(
+                    "device_mismatch",
+                    f"Upload was registered for device {expected_service_tag}, "
+                    f"but the TSR belongs to {service_tag}. Ingestion rejected.",
+                    422,
+                )
+
             report = ValidationReport()
             chunks = parse_lines(parsed.lines, report, set())
             if not chunks:
@@ -228,15 +242,21 @@ def ingest(engine, jobs: JobStore, job_id: str, zip_path: Path, file_name: str,
             if skipped:
                 warnings.append(f"{len(skipped)} files inside the TSR could not be parsed (partial extraction).")
             engine.add_tsr(chunks, parsed.lines, replace=force)
-            service_tag, parser_report = parsed.service_tag, parsed.parser_report
-
-        if expected_service_tag and expected_service_tag.strip().upper() != service_tag.upper():
-            warnings.append(f"Upload was registered for device {expected_service_tag}, "
-                            f"but the TSR belongs to {service_tag}.")
+            parser_report = parsed.parser_report
 
         jobs.update(job_id, status="investigating", service_tag=service_tag, source_tsr=name)
         result = engine.investigate(service_tag, source_tsr=name, ticket_number=ticket_number,
                                     upload_id=upload_id)
+        # Requirement: a completed AI job must not be labelled as LLM-generated
+        # when mandatory semantic search failed.  The report_source field tells us
+        # whether the LLM generated the narrative.
+        method = result.get("method", {})
+        if (method.get("semantic_retrieval") == "unavailable"
+                and method.get("report_source") == "llm"):
+            # The LLM ran but semantic evidence was missing — flag this explicitly.
+            warnings.append(
+                "Semantic retrieval was unavailable; the LLM report may be incomplete."
+            )
         return jobs.update(job_id, status="completed", warnings=warnings, zip_stats=stats,
                            parser_skipped=len((parser_report or {}).get("skipped_files") or []),
                            investigation_id=result["investigation_id"],

@@ -79,9 +79,12 @@ class IngestTests(unittest.TestCase):
         self.assertEqual(after, len(self.engine.store.chunks_for("AAA1111", base_tsr)))
         self.assertNotEqual(after, before + after)  # not doubled
 
-    def test_service_tag_mismatch_is_warned(self):
+    def test_service_tag_mismatch_fails_job(self):
+        """A device identity mismatch must fail the job, not just warn."""
         job = self.run_ingest(make_tsr(self.tmp), expected_service_tag="OTHER11")
-        self.assertTrue(any("belongs to ZZZ9999" in w for w in job["warnings"]))
+        self.assertEqual(job["status"], "failed")
+        self.assertEqual(job["error"]["code"], "device_mismatch")
+        self.assertIn("ZZZ9999", job["error"]["message"])
 
     def test_partial_extraction_is_reported(self):
         files = {"tsr/hardware/CurrentMBSEL/CurrentMBSEL.txt": SEL,
@@ -140,26 +143,6 @@ class IngestTests(unittest.TestCase):
         job = self.jobs.create("upload-123", NAME)
         self.jobs.update(job["job_id"], status="completed")
         self.assertEqual(JobStore(self.tmp / "jobs.json").get("upload-123")["status"], "completed")
-
-
-class OpenAICompatibleTests(unittest.TestCase):
-    def test_adapter_parses_reply(self):
-        from app import summarizer
-        with mock.patch.object(config, "OPENAI_COMPAT_BASE_URL", "http://gateway.local/v1"), \
-             mock.patch.object(config, "OPENAI_COMPAT_MODEL", "approved-model"), \
-             mock.patch.object(summarizer, "_post_json",
-                               return_value={"choices": [{"message": {"content": "{\"findings\": []}"}}]}) as post:
-            self.assertEqual(summarizer.call_openai_compatible([{"role": "user", "content": "x"}]),
-                             "{\"findings\": []}")
-            url, payload, _ = post.call_args[0]
-            self.assertEqual(url, "http://gateway.local/v1/chat/completions")
-            self.assertEqual(payload["messages"][0]["role"], "system")
-
-    def test_adapter_requires_configuration(self):
-        from app import summarizer
-        with mock.patch.object(config, "OPENAI_COMPAT_BASE_URL", ""):
-            with self.assertRaises(summarizer.LLMError):
-                summarizer.call_openai_compatible([])
 
 
 class OllamaAndReviewTests(unittest.TestCase):

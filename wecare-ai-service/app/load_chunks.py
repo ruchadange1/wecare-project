@@ -214,16 +214,25 @@ def parse_lines(lines, report: ValidationReport, seen: set, label: str = "") -> 
 def load_chunks(path: Optional[Path] = None, extra_dir: Optional[Path] = None):
     """Return (ChunkStore, ValidationReport).
 
+    Supports fresh installations: if the base chunks file does not exist the
+    function returns an empty store so the first TSR can be ingested normally.
+    Validation errors in existing data are still reported.
+
     Loads the base dataset plus every TSR ingested at runtime (extra_dir/*.jsonl),
-    so ingested TSRs survive a restart. Raises FileNotFoundError clearly.
+    so ingested TSRs survive a restart.
     """
     path = Path(path or config.CHUNKS_FILE)
-    if not path.exists():
-        raise FileNotFoundError(f"Chunks file not found: {path}")
     report = ValidationReport()
     seen: set = set()
-    with open(path, "r", encoding="utf-8") as f:
-        chunks = parse_lines(f, report, seen)
+
+    if not path.exists():
+        # Fresh installation: no base dataset yet.  This is not an error.
+        logger.info("No base chunks file at %s — starting with an empty dataset.", path)
+        chunks: List[Chunk] = []
+    else:
+        with open(path, "r", encoding="utf-8") as f:
+            chunks = parse_lines(f, report, seen)
+
     if extra_dir is not None and Path(extra_dir).is_dir():
         ingested: List[Chunk] = []
         for extra in sorted(Path(extra_dir).glob("*.jsonl")):
