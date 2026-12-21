@@ -95,7 +95,16 @@
   }
 
   /* ── B. Key Findings ────────────────────────────────────────────────────── */
+
+  // Fix 3: allowlisted severity values — never interpolate arbitrary API strings into CSS
+  const SEV_ALLOWLIST = new Set(['critical', 'warning', 'informational', 'none']);
+  function safeSev(s) {
+    const v = String(s || '').toLowerCase();
+    return SEV_ALLOWLIST.has(v) ? v : 'informational';
+  }
+
   function renderFindingCard(inv, f, evidenceMap) {
+    const sevClass     = safeSev(f.severity);
     const recencyLabel = f.recency === 'historical' ? '🕐 Historical' : (f.recency === 'current' ? '🔴 Current' : '');
     const scopeLabel   = f.scope === 'fleet_wide' ? 'Fleet-wide background' : 'Server-specific';
     const tagClass     = f.scope === 'fleet_wide' ? 'ai2-tag-fleet' : 'ai2-tag-server';
@@ -109,7 +118,7 @@
     const compHtml = f.area
       ? `<span class="ai2-finding-area">${esc(areaLabel(f.area))}</span>` : '';
     return `
-<div class="ai2-finding-card ai2-sev-border-${(f.severity||'informational').toLowerCase()}" data-finding-id="${esc(f.id||'')}">
+<div class="ai2-finding-card ai2-sev-border-${sevClass}" data-finding-id="${esc(f.id||'')}">
   <div class="ai2-finding-card-header">
     ${sevBadge(f.severity)}
     ${compHtml}
@@ -209,12 +218,26 @@
   function renderEvidence(inv, base, uploadId) {
     const evidence = inv.evidence || [];
     if (!evidence.length) return '';
-    const findings    = inv.findings || [];
-    const histKeys    = new Set(findings.filter(f => f.recency === 'historical').flatMap(f => f.evidence_keys));
-    const fleetKeys   = new Set(findings.filter(f => f.scope === 'fleet_wide' && f.recency !== 'historical').flatMap(f => f.evidence_keys));
-    const currentEvs  = evidence.filter(e => !histKeys.has(e.key) && !fleetKeys.has(e.key));
-    const fleetEvs    = evidence.filter(e => fleetKeys.has(e.key));
-    const histEvs     = evidence.filter(e => histKeys.has(e.key));
+
+    // Fix 2: classify each evidence item directly by its own fields,
+    // not via which finding it belongs to. This prevents unknown-date
+    // or old evidence from being silently placed in "Recent & server-specific".
+    const HIST_DAYS = 180;
+
+    function classifyEvidence(e) {
+      const days = e.last_seen_days_before_tsr_collection;
+      const fleet = e.seen_on_other_servers_pct != null && e.seen_on_other_servers_pct >= 80;
+      if (days != null && days > HIST_DAYS) return 'historical';
+      if (fleet) return 'fleet';
+      // If first_seen is null and no recency signal, classify as unknown-date
+      if (days == null && !e.first_seen) return 'undated';
+      return 'current';
+    }
+
+    const currentEvs  = evidence.filter(e => classifyEvidence(e) === 'current');
+    const fleetEvs    = evidence.filter(e => classifyEvidence(e) === 'fleet');
+    const histEvs     = evidence.filter(e => classifyEvidence(e) === 'historical');
+    const undatedEvs  = evidence.filter(e => classifyEvidence(e) === 'undated');
 
     function evGroup(label, list) {
       if (!list.length) return '';
@@ -230,18 +253,61 @@
   <div class="ai2-section-body">
     ${evGroup('Recent & server-specific', currentEvs)}
     ${evGroup('Fleet-wide background', fleetEvs)}
-    ${evGroup('Historical', histEvs)}
+    ${evGroup('Historical (older than 180 days)', histEvs)}
+    ${evGroup('Unknown date', undatedEvs)}
   </div>
 </details>`;
   }
 
   /* ── E. Timeline & Technical Details ────────────────────────────────────── */
+
+  // Fix 1: extract evidence keys cited in a narrative text string
+  function extractCitedKeys(text) {
+    return [...new Set((String(text || '')).match(/\bE\d{2,3}\b/g) || [])];
+  }
+
+  // Returns true if the section text cites at least one valid evidence key
+  function sectionHasCitation(text, validKeySet) {
+    if (!validKeySet || validKeySet.size === 0) return true; // no evidence to check against
+    return extractCitedKeys(text).some(k => validKeySet.has(k));
+  }
   function renderDetails(inv) {
     const timeline   = inv.timeline || [];
     const components = inv.affected_components || [];
     const limits     = inv.limitations || [];
     const cv         = inv.citation_validation || {};
     const method     = inv.method || {};
+
+    // Fix 1: build the set of valid evidence keys for citation checking
+    const validKeys  = new Set((inv.evidence || []).map(e => e.key));
+
+    // Fix 1: render LLM narrative sections with per-section citation validation
+    const rpt        = inv.report || {};
+    const isLlm      = isLlmReport(inv);
+    const SECTION_LABELS = [
+      ['initial_insights',       'Initial Insights'],
+      ['change_event_analysis',  'Change Event Analysis'],
+      ['entity_analysis',        'Entity Analysis'],
+      ['final_report',           'Final Report'],
+    ];
+    const narrativeHtml = isLlm ? (() => {
+      const blocks = SECTION_LABELS.map(([key, label]) => {
+        const text = String(rpt[key] || '').trim();
+        if (!text) return '';
+        const hasCite = sectionHasCitation(text, validKeys);
+        const citeBadge = !hasCite && validKeys.size > 0
+          ? `<span class="ai2-cite-warn" title="This section does not cite any verified evidence key">⚠ no evidence cited</span>`
+          : '';
+        return `<div class="ai2-report-section">
+          <div class="ai2-report-section-label">${esc(label)}${citeBadge}</div>
+          <div class="ai2-report-text">${esc(text)}</div>
+        </div>`;
+      }).filter(Boolean).join('');
+      return blocks ? `<details class="ai2-inner-collapsible">
+  <summary>LLM Narrative Report</summary>
+  <div class="ai2-report-sections">${blocks}</div>
+</details>` : '';
+    })() : '';
 
     const timelineHtml = timeline.length ? `
 <details class="ai2-inner-collapsible">
@@ -293,7 +359,7 @@
 <details class="ai2-section ai2-collapsible" aria-labelledby="ai2-details-heading">
   <summary class="ai2-section-summary" id="ai2-details-heading">Timeline &amp; Technical Details</summary>
   <div class="ai2-section-body">
-    ${compHtml}${timelineHtml}${causesHtml}${limitsHtml}${validHtml}
+    ${compHtml}${narrativeHtml}${timelineHtml}${causesHtml}${limitsHtml}${validHtml}
   </div>
 </details>`;
   }
@@ -334,38 +400,43 @@
   function reportPlainText(inv) {
     // Strip any HTML tags that may appear in model-generated or finding text
     function stripHtml(str) { return String(str || '').replace(/<[^>]+>/g, ''); }
+
+    // Fix 4b: apply sensitive-data masking to all free-text content in the PDF
+    function safe(str) { return maskSensitive(stripHtml(str)); }
+
     const lines = [
-      'WeCare — AI Investigation Summary',
-      `Service tag : ${inv.service_tag || ''}`,
-      `TSR         : ${inv.source_tsr || ''}`,
-      `Collected   : ${inv.tsr_collected_at || ''}`,
-      `Generated   : ${inv.generated_at || ''}`,
-      `Method      : ${(inv.method || {}).summary_generated_by || ''}`,
+      'WeCare -- AI Investigation Summary',
+      `Service tag : ${safe(inv.service_tag || '')}`,
+      `TSR         : ${safe(inv.source_tsr || '')}`,
+      `Collected   : ${safe(inv.tsr_collected_at || '')}`,
+      `Generated   : ${safe(inv.generated_at || '')}`,
+      `Method      : ${safe((inv.method || {}).summary_generated_by || '')}`,
       '',
     ];
     if (!isLlmReport(inv)) {
-      lines.push('NOTE: Rule-based fallback — not generated by the language model.', '');
+      lines.push('NOTE: Rule-based fallback -- not generated by the language model.', '');
     }
 
     // A. Overview
-    lines.push('─── Diagnostic Overview ───', stripHtml(inv.executive_summary || ''), '');
+    lines.push('--- Diagnostic Overview ---', safe(inv.executive_summary || ''), '');
 
     // B. Key findings
     const findings = inv.findings || [];
     if (findings.length) {
-      lines.push('─── Key Findings ───');
+      lines.push('--- Key Findings ---');
       const groups = [
-        ['Current — server-specific', findings.filter(f => f.recency !== 'historical' && f.scope !== 'fleet_wide')],
-        ['Current — fleet-wide background', findings.filter(f => f.recency !== 'historical' && f.scope === 'fleet_wide')],
+        ['Current -- server-specific', findings.filter(f => f.recency !== 'historical' && f.scope !== 'fleet_wide')],
+        ['Current -- fleet-wide background', findings.filter(f => f.recency !== 'historical' && f.scope === 'fleet_wide')],
         ['Historical (older than 180 days)', findings.filter(f => f.recency === 'historical')],
       ];
       for (const [gLabel, gItems] of groups) {
         if (!gItems.length) continue;
         lines.push(gLabel + ':');
         for (const f of gItems) {
-          const hist = f.recency === 'historical' ? ' [HISTORICAL — not confirmed as ongoing]' : '';
-          lines.push(`  [${(f.severity || 'info').toUpperCase()}] ${stripHtml(f.title)}${hist}`);
-          if (f.description) lines.push(`    ${stripHtml(f.description)}`);
+          const hist = f.recency === 'historical' ? ' [HISTORICAL -- not confirmed as ongoing]' : '';
+          lines.push(`  [${(f.severity || 'info').toUpperCase()}] ${safe(f.title)}${hist}`);
+          if (f.description) lines.push(`    ${safe(f.description)}`);
+          // Fix 4c: retain evidence reference keys explicitly
           if (f.evidence_keys && f.evidence_keys.length) lines.push(`    Evidence: ${f.evidence_keys.join(', ')}`);
           lines.push('');
         }
@@ -375,14 +446,15 @@
     // C. Checks
     const steps = inv.recommended_next_steps || [];
     if (steps.length) {
-      lines.push('─── Recommended Checks ───');
+      lines.push('--- Recommended Checks ---');
       const seen = new Set();
       let n = 1;
       for (const s of steps) {
         const key = s.step.trim().toLowerCase();
         if (seen.has(key)) continue;
         seen.add(key);
-        lines.push(`${n++}. ${stripHtml(s.step)}`);
+        lines.push(`${n++}. ${safe(s.step)}`);
+        // Fix 4c: retain evidence keys beside each check
         if (s.evidence_keys && s.evidence_keys.length) lines.push(`   Evidence: ${s.evidence_keys.join(', ')}`);
       }
       lines.push('');
@@ -391,19 +463,20 @@
     // D. Historical findings report section
     const rpt = inv.report || {};
     if (rpt.change_event_analysis || rpt.entity_analysis || rpt.final_report) {
-      lines.push('─── Analysis Details ───');
-      if (rpt.change_event_analysis) lines.push('Change event analysis:', stripHtml(rpt.change_event_analysis), '');
-      if (rpt.entity_analysis) lines.push('Entity analysis:', stripHtml(rpt.entity_analysis), '');
-      if (rpt.final_report) lines.push('Final report:', stripHtml(rpt.final_report), '');
+      lines.push('--- Analysis Details ---');
+      if (rpt.change_event_analysis) lines.push('Change event analysis:', safe(rpt.change_event_analysis), '');
+      if (rpt.entity_analysis)       lines.push('Entity analysis:', safe(rpt.entity_analysis), '');
+      if (rpt.final_report)          lines.push('Final report:', safe(rpt.final_report), '');
     }
 
-    // E. Evidence references
+    // E. Evidence references — keep keys but mask sensitive text
     const evidence = inv.evidence || [];
     if (evidence.length) {
-      lines.push('─── Evidence References ───');
+      lines.push('--- Evidence References ---');
       for (const e of evidence) {
         const refs = (e.references || []).map(r => `${r.source_file || ''} lines ${r.line_range || ''}`).join('; ');
-        lines.push(`${e.key}: ${stripHtml(e.message || '')}`);
+        // Fix 4c: key is always retained; message is masked for sensitive content
+        lines.push(`${e.key}: ${safe(e.message || '')}`);
         if (refs) lines.push(`   Source: ${refs}`);
       }
       lines.push('');
@@ -411,19 +484,55 @@
 
     // F. Limitations
     if ((inv.limitations || []).length) {
-      lines.push('─── Limitations ───');
-      for (const l of inv.limitations) lines.push(`• ${stripHtml(l)}`);
+      lines.push('--- Limitations ---');
+      for (const l of inv.limitations) lines.push(`- ${safe(l)}`);
     }
 
     return lines.join('\n');
   }
 
   function pdfEscape(text) {
-    return String(text)
-      .replace(/\\/g, '\\\\')
-      .replace(/\(/g, '\\(')
-      .replace(/\)/g, '\\)')
-      .replace(/[^\x09\x0A\x0D\x20-\x7E]/g, '?');
+    // Fix 4a: transliterate common readable non-ASCII before PDF encoding
+    // so the output stays legible rather than becoming strings of '?'
+    const translitMap = {
+      '\u2014': '--',   // em dash
+      '\u2013': '-',    // en dash
+      '\u2018': "'",    // left single quote
+      '\u2019': "'",    // right single quote
+      '\u201c': '"',    // left double quote
+      '\u201d': '"',    // right double quote
+      '\u2026': '...',  // ellipsis
+      '\u00d7': 'x',    // multiplication sign (×)
+      '\u2192': '->',   // right arrow (→)
+      '\u2500': '-',    // box drawing horizontal (─)
+      '\u25cf': '*',    // black circle (⬤)
+      '\u25b2': '^',    // black up-pointing triangle (▲)
+      '\u2139': 'i',    // information source (ℹ)
+      '\u2714': 'OK',   // check mark (✓)
+      '\u26a0': '!',    // warning sign (⚠)
+      '\u2022': '-',    // bullet (•)
+    };
+    let s = String(text);
+    for (const [ch, rep] of Object.entries(translitMap)) {
+      s = s.split(ch).join(rep);
+    }
+    // Replace remaining non-printable non-ASCII with '?'
+    s = s.replace(/[^\x09\x0A\x0D\x20-\x7E]/g, '?');
+    // PDF string escaping
+    return s.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+  }
+
+  // Fix 4b: mask redacted placeholders in PDF plain text to prevent
+  // sensitive identifiers leaking into exported documents.
+  // The brackets are preserved so the redaction is visually clear.
+  function maskSensitive(text) {
+    return String(text || '')
+      .replace(/\[IP_\d+\]/g,     '[IP-REDACTED]')
+      .replace(/\[EMAIL_\d+\]/g,  '[EMAIL-REDACTED]')
+      .replace(/\[USER_\d+\]/g,   '[USER-REDACTED]')
+      .replace(/\[TOKEN_\d+\]/g,  '[TOKEN-REDACTED]')
+      .replace(/\[KEY_\d+\]/g,    '[KEY-REDACTED]')
+      .replace(/\[SECRET_\d+\]/g, '[SECRET-REDACTED]');
   }
 
   function wrapPdfLines(text, width) {

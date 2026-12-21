@@ -326,3 +326,221 @@ test('missing optional fields do not crash render', () => {
   };
   assert.doesNotThrow(() => panel.renderState(minimal), 'minimal investigation must not crash');
 });
+
+// ─── L. Issue 1: citation validation per factual section ─────────────────────
+
+test('LLM narrative sections without evidence citations show a warning badge', () => {
+  const inv = JSON.parse(JSON.stringify(fixture.investigation));
+  // Set report_source to llm so the narrative sections are rendered
+  inv.method.report_source = 'llm';
+  // Provide a section with no evidence keys cited
+  inv.report = {
+    initial_insights: 'The server had a watchdog reset (E01).',
+    change_event_analysis: 'Events happened over several days with no citation here.',
+    entity_analysis: 'The CPU path is implicated (E01).',
+    final_report: 'No evidence key cited in this section.',
+  };
+  const html = panel.renderState({ status: 'completed', investigation: inv });
+  // The uncited sections must show the warning badge
+  assert.ok(html.includes('ai2-cite-warn'),     'missing citation warning badge for uncited section');
+  assert.ok(html.includes('no evidence cited'), 'missing "no evidence cited" label');
+  // The cited sections must NOT show the warning
+  const countWarn = (html.match(/no evidence cited/g) || []).length;
+  // change_event_analysis and final_report have no keys; initial_insights and entity_analysis do
+  assert.ok(countWarn >= 2, `expected at least 2 uncited-section warnings, got ${countWarn}`);
+});
+
+test('LLM narrative section with valid citation does not show warning badge', () => {
+  const inv = JSON.parse(JSON.stringify(fixture.investigation));
+  inv.method.report_source = 'llm';
+  inv.report = {
+    initial_insights: 'The watchdog reset is confirmed (E01).',
+    change_event_analysis: 'Network link down event (E02) followed the reset.',
+    entity_analysis: 'CPU path (E01) and NIC (E02).',
+    final_report: 'Investigate reset trigger (E01) and NIC cabling (E02).',
+  };
+  const html = panel.renderState({ status: 'completed', investigation: inv });
+  // All sections cite valid keys — no warning should appear
+  assert.ok(!html.includes('no evidence cited'), 'must not show citation warning when all sections are cited');
+});
+
+test('narrative sections not shown for rule-based fallback report', () => {
+  const inv = JSON.parse(JSON.stringify(fixture.investigation));
+  inv.method.report_source = 'fallback';
+  inv.report = {
+    initial_insights: 'Rule summary.',
+    change_event_analysis: '',
+    entity_analysis: '',
+    final_report: 'This is a rule-based fallback report.',
+  };
+  const html = panel.renderState({ status: 'completed', investigation: inv });
+  // No LLM Narrative Report collapsible for fallback
+  assert.ok(!html.includes('LLM Narrative Report'), 'must not show LLM narrative for fallback report');
+});
+
+// ─── M. Issue 2: evidence classification uses own fields ─────────────────────
+
+test('old evidence (>180 days) goes to historical group not recent', () => {
+  const inv = JSON.parse(JSON.stringify(fixture.investigation));
+  // Add an evidence item that is 589 days old (should be historical)
+  // and not referenced by any finding
+  inv.findings = []; // clear findings so none influence classification
+  const html = panel.renderState({ status: 'completed', investigation: inv });
+  // E03 has last_seen_days_before_tsr_collection = 589 — must be in historical group
+  const iHistGroup  = html.indexOf('Historical (older than 180 days)');
+  const iRecent     = html.indexOf('Recent &amp; server-specific');
+  assert.ok(iHistGroup > -1, 'missing "Historical (older than 180 days)" group');
+  // E03 must appear after the historical group label, not before it
+  const iE03  = html.lastIndexOf('E03');
+  assert.ok(iE03 > iHistGroup, 'E03 (589 days old) must appear in historical group');
+  // E03 must NOT appear only in the recent group
+  const iRecentEnd  = iHistGroup; // everything before the historical heading
+  const e03BeforeHist = html.slice(iRecent, iRecentEnd).includes('E03');
+  assert.ok(!e03BeforeHist, 'E03 must not be classified as recent evidence');
+});
+
+test('fleet-wide evidence (>=80% of servers) goes to fleet-wide group', () => {
+  const inv = JSON.parse(JSON.stringify(fixture.investigation));
+  inv.findings = []; // classification must not depend on findings
+  const html = panel.renderState({ status: 'completed', investigation: inv });
+  // E04 has seen_on_other_servers_pct = 91 — must be fleet-wide
+  const iFleet = html.indexOf('Fleet-wide background');
+  assert.ok(iFleet > -1, 'missing "Fleet-wide background" group');
+  const iE04   = html.lastIndexOf('E04');
+  assert.ok(iE04 > iFleet, 'E04 (91% fleet prevalence) must appear in fleet-wide group');
+});
+
+test('evidence with null first_seen and no days goes to unknown-date group', () => {
+  const inv = JSON.parse(JSON.stringify(fixture.investigation));
+  inv.findings = [];
+  // Inject an evidence item with no date signals
+  inv.evidence = [{
+    key: 'E99', type: 'log_line', severity: 'warning', area: 'other',
+    component: null, message_id: null,
+    message: 'Undated log entry with no timestamps.',
+    occurrences: 1,
+    first_seen: null, last_seen: null,
+    seen_on_other_servers_pct: 0,
+    last_seen_days_before_tsr_collection: null,
+    references: [],
+  }];
+  const html = panel.renderState({ status: 'completed', investigation: inv });
+  const iUnknown = html.indexOf('Unknown date');
+  assert.ok(iUnknown > -1, 'missing "Unknown date" group for undated evidence');
+  const iE99 = html.indexOf('E99');
+  assert.ok(iE99 > iUnknown, 'E99 (no dates) must appear in unknown-date group');
+});
+
+test('recent evidence stays in the recent group not mixed with historical', () => {
+  const inv = JSON.parse(JSON.stringify(fixture.investigation));
+  inv.findings = [];
+  const html = panel.renderState({ status: 'completed', investigation: inv });
+  // E01: 32 days old, 0% fleet — must be recent
+  // E02: 5 days old, 0% fleet — must be recent
+  const iRecent = html.indexOf('Recent &amp; server-specific');
+  assert.ok(iRecent > -1, 'missing recent group');
+  const afterRecent = html.slice(iRecent);
+  assert.ok(afterRecent.includes('E01'), 'E01 (32 days, 0% fleet) must be in recent group');
+  assert.ok(afterRecent.includes('E02'), 'E02 (5 days, 0% fleet) must be in recent group');
+});
+
+// ─── N. Issue 3: severity CSS class allowlist ─────────────────────────────────
+
+test('arbitrary severity value does not inject CSS class name', () => {
+  const inv = JSON.parse(JSON.stringify(fixture.investigation));
+  inv.findings[0].severity = 'critical; color: red; --x: 1';
+  const html = panel.renderState({ status: 'completed', investigation: inv });
+  // The raw string must not appear as a CSS class
+  assert.ok(!html.includes('ai2-sev-border-critical; color'), 'severity injection must be blocked');
+  // Allowlisted fallback must be used instead
+  assert.ok(html.includes('ai2-sev-border-informational'), 'unknown severity must fall back to informational');
+});
+
+test('valid severity values produce correct CSS class names', () => {
+  for (const [sev, cls] of [
+    ['critical',      'ai2-sev-border-critical'],
+    ['warning',       'ai2-sev-border-warning'],
+    ['informational', 'ai2-sev-border-informational'],
+  ]) {
+    const inv = JSON.parse(JSON.stringify(fixture.investigation));
+    inv.findings = [{ id:'F1', title:'T', area:'other', severity: sev,
+      confidence:'low', description:'d', evidence_keys:[], recency:'current', scope:'this_server' }];
+    const html = panel.renderState({ status: 'completed', investigation: inv });
+    assert.ok(html.includes(cls), `severity '${sev}' must produce class '${cls}'`);
+  }
+});
+
+test('missing severity defaults to informational CSS class', () => {
+  const inv = JSON.parse(JSON.stringify(fixture.investigation));
+  inv.findings[0].severity = undefined;
+  const html = panel.renderState({ status: 'completed', investigation: inv });
+  assert.ok(html.includes('ai2-sev-border-informational'), 'undefined severity must default to informational');
+});
+
+// ─── O. Issue 4: PDF special characters, masking, evidence keys ──────────────
+
+test('PDF section headers use ASCII dashes not box-drawing characters', () => {
+  const text = panel.reportPlainText(fixture.investigation);
+  // The box-drawing '─' character should NOT appear (it was used in old headers)
+  assert.ok(!text.includes('\u2500'), 'box-drawing character must not appear in PDF plain text');
+  // The ASCII section headers must still be present
+  assert.ok(text.includes('--- Diagnostic Overview ---'), 'ASCII section header must be present');
+  assert.ok(text.includes('--- Key Findings ---'),         'Key Findings header must be present');
+});
+
+test('em dash and other readable non-ASCII are transliterated in the PDF stream', () => {
+  const inv = JSON.parse(JSON.stringify(fixture.investigation));
+  inv.executive_summary = 'Server \u2014 watchdog reset \u2192 check OS logs \u00d7 2';
+  // reportPlainText keeps Unicode intact for readability
+  const text = panel.reportPlainText(inv);
+  assert.ok(text.includes('Server'), 'executive summary must appear in plain text');
+  // buildInvestigationPdf converts to PDF stream — no raw Unicode should remain in final bytes
+  const pdf = panel.buildInvestigationPdf(inv);
+  assert.ok(pdf.startsWith('%PDF-1.4'), 'PDF must start with valid header');
+  assert.ok(pdf.includes('%%EOF'),       'PDF must end with %%EOF');
+  // The PDF stream must not contain raw Unicode code points above 0x7E
+  // (all non-ASCII should have been transliterated or replaced)
+  const streamMatch = pdf.match(/stream\n([\s\S]*?)\nendstream/);
+  assert.ok(streamMatch, 'PDF must contain at least one content stream');
+  const streamContent = streamMatch[1];
+  // Check no high-byte characters leaked through (pdfEscape should have handled them)
+  assert.ok(!/[\u0080-\uFFFF]/.test(streamContent), 'PDF stream must contain only ASCII bytes');
+});
+
+test('PDF plain text masks redacted user and IP identifiers', () => {
+  const inv = JSON.parse(JSON.stringify(fixture.investigation));
+  // E04 message contains [USER_1] and [IP_1]
+  const text = panel.reportPlainText(inv);
+  // Raw numbered placeholders should be masked
+  assert.ok(!text.includes('[USER_1]'),     'raw [USER_1] must be masked in PDF');
+  assert.ok(!text.includes('[IP_1]'),       'raw [IP_1] must be masked in PDF');
+  assert.ok(text.includes('[USER-REDACTED]'), 'USER placeholder must become [USER-REDACTED]');
+  assert.ok(text.includes('[IP-REDACTED]'),   'IP placeholder must become [IP-REDACTED]');
+});
+
+test('evidence reference keys are retained in PDF plain text', () => {
+  const text = panel.reportPlainText(fixture.investigation);
+  // All evidence keys must appear in the Evidence References section
+  for (const key of ['E01', 'E02', 'E03', 'E04']) {
+    assert.ok(text.includes(key), `evidence key ${key} must appear in PDF text`);
+  }
+  assert.ok(text.includes('--- Evidence References ---'), 'Evidence References section must be present');
+});
+
+test('PDF buildInvestigationPdf produces valid structure after transliteration', () => {
+  const inv = JSON.parse(JSON.stringify(fixture.investigation));
+  inv.executive_summary = 'Reset event \u2014 32 days before TSR \u2192 check logs';
+  const pdf = panel.buildInvestigationPdf(inv);
+  assert.ok(pdf.startsWith('%PDF-1.4'), 'PDF must start with valid header');
+  assert.ok(pdf.includes('%%EOF'),       'PDF must end with %%EOF');
+  // Transliterated content must appear
+  assert.ok(pdf.includes('--'),          'em dash must be transliterated in PDF');
+});
+
+test('PDF does not expose raw numbered sensitive placeholders', () => {
+  const inv = JSON.parse(JSON.stringify(fixture.investigation));
+  const pdf = panel.buildInvestigationPdf(inv);
+  // The fixture has [USER_1] and [IP_1] in E04 — must be masked
+  assert.ok(!pdf.includes('[USER_1]'), 'raw [USER_1] must not appear in PDF output');
+  assert.ok(!pdf.includes('[IP_1]'),   'raw [IP_1] must not appear in PDF output');
+});
