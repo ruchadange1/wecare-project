@@ -35,6 +35,11 @@ from typing import Dict, List, Optional
 from app import config
 from app.load_chunks import ValidationReport, parse_lines
 
+# Deferred import avoids a circular dependency at module load time.
+def _get_investigation_error_class():
+    from app.investigation import InvestigationError
+    return InvestigationError
+
 logger = logging.getLogger(__name__)
 
 TSR_NAME_RE = re.compile(r"^TSR\d{14}_[A-Za-z0-9]+\.pl\.zip$", re.IGNORECASE)
@@ -255,11 +260,17 @@ def ingest(engine, jobs: JobStore, job_id: str, zip_path: Path, file_name: str,
             parser_report = parsed.parser_report
 
         jobs.update(job_id, status="investigating", service_tag=service_tag, source_tsr=name)
-        result = engine.investigate(service_tag, source_tsr=name, ticket_number=ticket_number,
-                                    upload_id=upload_id)
+        try:
+            result = engine.investigate(service_tag, source_tsr=name, ticket_number=ticket_number,
+                                        upload_id=upload_id)
+        except _get_investigation_error_class() as inv_exc:
+            # Issue 4: InvestigationError from mandatory semantic failure must produce
+            # a clear job error rather than an opaque "internal_error".
+            code = "semantic_unavailable" if "mandatory" in str(inv_exc).lower() else "investigation_failed"
+            return jobs.update(job_id, status="failed",
+                               error={"code": code, "message": str(inv_exc)})
         # Requirement: a completed AI job must not be labelled as LLM-generated
-        # when mandatory semantic search failed.  The report_source field tells us
-        # whether the LLM generated the narrative.
+        # when mandatory semantic search failed.
         method = result.get("method", {})
         if (method.get("semantic_retrieval") == "unavailable"
                 and method.get("report_source") == "llm"):

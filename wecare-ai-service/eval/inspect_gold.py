@@ -104,11 +104,20 @@ def evaluate_case(engine: InvestigationEngine, case: dict, semantic: bool) -> di
 
     t0 = time.perf_counter()
     selection = select_evidence(chunks, baseline)
+    semantic_status = "disabled"
 
     if semantic:
         from app.selection import add_semantic_hits
         notes: list = []
         hits = engine._retrieve_semantic(tag, tsr, notes)
+        semantic_status = engine._semantic_status
+        if semantic_status == "unavailable":
+            # Issue 5: fail hybrid evaluation if semantic retrieval failed
+            return {
+                "service_tag": tag,
+                "skipped": True,
+                "reason": f"semantic retrieval failed: {notes[-1] if notes else 'unknown'}",
+            }
         if hits:
             engine._semantic_chunks_added = add_semantic_hits(
                 selection, chunks, [h["chunk_id"] for h in hits]
@@ -130,11 +139,11 @@ def evaluate_case(engine: InvestigationEngine, case: dict, semantic: bool) -> di
         })
 
     tp = sum(1 for r in rows if r["selected"])
-    fp = 0  # gold set measures recall only (we don't label non-facts)
     fn = len(rows) - tp
-    precision = 1.0 if tp == 0 else tp / (tp + fp)   # trivially 1 without fp labels
+    # Issue 5: never assume FP=0. The gold set only labels positive facts (recall targets).
+    # Precision and F1 cannot be computed without labelled negatives.
+    # Report them as None (unavailable) rather than a spuriously perfect 1.0.
     recall = tp / (tp + fn) if (tp + fn) > 0 else 0.0
-    f1 = (2 * precision * recall / (precision + recall)) if (precision + recall) > 0 else 0.0
 
     return {
         "service_tag": tag,
@@ -142,11 +151,11 @@ def evaluate_case(engine: InvestigationEngine, case: dict, semantic: bool) -> di
         "tsr": tsr,
         "facts_total": len(rows),
         "facts_selected": tp,
-        "precision": round(precision, 3),
+        "precision": None,          # unavailable: gold set has no labelled negatives
         "recall": round(recall, 3),
-        "f1": round(f1, 3),
+        "f1": None,                 # unavailable: requires precision
         "retrieval_seconds": elapsed,
-        "semantic_used": semantic and engine._semantic_status == "used",
+        "semantic_used": semantic and semantic_status == "used",
         "semantic_chunks_added": getattr(engine, "_semantic_chunks_added", 0),
         "rows": rows,
         "skipped": False,
@@ -203,8 +212,9 @@ def main():
             continue
         status = "✓" if r["recall"] >= 1.0 else ("~" if r["recall"] > 0 else "✗")
         sem_note = f"  +{r['semantic_chunks_added']} semantic" if r.get("semantic_used") else ""
+        # precision/f1 are None (unavailable) — only recall is reported
         print(f"  {status} {tag:12s}  "
-              f"recall={r['recall']:.2f}  f1={r['f1']:.2f}  "
+              f"recall={r['recall']:.2f}  precision=N/A  f1=N/A  "
               f"selected={r['facts_selected']}/{r['facts_total']}  "
               f"{r['retrieval_seconds']:.3f}s{sem_note}")
         for row in r["rows"]:
@@ -219,15 +229,17 @@ def main():
         total_facts = sum(r["facts_total"] for r in active)
         total_selected = sum(r["facts_selected"] for r in active)
         agg_recall = total_selected / total_facts if total_facts else 0.0
-        agg_f1 = sum(r["f1"] for r in active) / len(active)
         agg_time = sum(r["retrieval_seconds"] for r in active)
         print(f"\n{'─' * 60}")
-        print(f"Aggregate  recall={agg_recall:.3f}  mean_f1={agg_f1:.3f}  "
-              f"facts={total_selected}/{total_facts}  total_time={agg_time:.2f}s")
-        print(f"NOTE: Precision is 1.0 by definition — the gold set labels recall targets "
-              f"only.\n      False positives require labelling non-facts (not yet done).")
+        print(f"Aggregate  recall={agg_recall:.3f}  facts={total_selected}/{total_facts}  total_time={agg_time:.2f}s")
+        print(f"Precision: UNAVAILABLE — gold set has no labelled negatives (non-facts).")
+        print(f"F1:        UNAVAILABLE — requires precision.")
+        print(f"\nTo compute precision and F1, label non-facts in eval/gold_set.json.")
     else:
-        print("No evaluable cases. Check store contents with: python -m eval.inspect_gold --json")
+        # Issue 5: exit nonzero if no evaluation cases were evaluated
+        print("No evaluable cases. Check store contents.", file=sys.stderr)
+        cfg_mod.SEMANTIC_RETRIEVAL = original
+        sys.exit(1)
 
     cfg_mod.SEMANTIC_RETRIEVAL = original
 

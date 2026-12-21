@@ -94,6 +94,7 @@ class InvestigationEngine:
         self._coverage_added = 0
         self._suggestion_report = None
         self._report_source = "fallback"
+        self._suggestions_llm_succeeded = False   # suggestions mode: LLM ran without error
         if config.LLM_PROVIDER == "extractive":
             raw = extractive_summary(selection.selected, collected)
             clean = validate_model_output(raw, validator)[0]
@@ -280,6 +281,7 @@ class InvestigationEngine:
             return clean, raw, llm_error or "LLM returned no valid JSON"
         kept, report = ai_suggestions.validate(raw, targets, by_key)
         self._suggestion_report = report
+        self._suggestions_llm_succeeded = True   # LLM ran without connection error
         clean["probable_causes"] = redactor.restore(kept)
         clean["limitations"].append(
             "Possible causes are AI suggestions from a local language model and are NOT verified"
@@ -359,6 +361,11 @@ class InvestigationEngine:
             return []
         try:
             from app.semantic import INDEX_DIR, SemanticIndex
+            # Issue 3: SEMANTIC_MAX_CHUNKS=0 means no search runs — never report "used"
+            if config.SEMANTIC_MAX_CHUNKS <= 0:
+                self._semantic_status = "disabled"
+                notes.append("WECARE_SEMANTIC_MAX_CHUNKS=0: semantic search is disabled.")
+                return []
             index = SemanticIndex(self.store, embedder, self.index_dir or INDEX_DIR)
             hits = index.retrieve_for_tsr(service_tag, source_tsr)
             self._semantic_status = "used"
@@ -439,8 +446,9 @@ class InvestigationEngine:
         llm_attempted = config.LLM_PROVIDER != "extractive"
         # llm_used: attempted AND no connection/runtime error
         llm_used = llm_attempted and not llm_error
-        # Issue 2: a failed LLM must never produce a label that claims AI success.
-        # report_source is "llm" only when the model produced a usable, validated report.
+        # report_source is set by _run_model: "llm" only when a usable validated report was produced.
+        report_source = getattr(self, "_report_source", "fallback")
+        # A failed LLM must never produce a label that claims AI success.
         llm_report_succeeded = llm_used and report_source == "llm"
         summary_by_llm = llm_used and config.LLM_ROLE == "full"   # LLM wrote findings
         severity_raised: List[str] = []
@@ -477,7 +485,6 @@ class InvestigationEngine:
                 if status == "no_significant_findings" else
                 f"{len(clean['findings'])} finding(s) identified; see findings for details.")
         report = clean.get("report") or fallback_report(clean)
-        report_source = getattr(self, "_report_source", "fallback")
 
         result = {
             "schema_version": SCHEMA_VERSION,
@@ -514,11 +521,12 @@ class InvestigationEngine:
                 # Shown on the dashboard so a rule-based summary is never mistaken for AI text.
                 "summary_generated_by": (
                     "Rule-based analysis (no LLM)" if not llm_attempted else
+                    # Suggestions mode: separate label since report_source is always "fallback"
+                    f"Rule-based findings + AI suggestions ({config.LLM_PROVIDER} / {model_name()})"
+                    if config.LLM_ROLE == "suggestions" and getattr(self, "_suggestions_llm_succeeded", False) else
                     # LLM was attempted but failed — be explicit, never claim AI success
                     f"Rule-based analysis (Ollama/{model_name()} generation failed)"
                     if not llm_report_succeeded else
-                    f"Rule-based findings + AI suggestions ({config.LLM_PROVIDER} / {model_name()})"
-                    if config.LLM_ROLE == "suggestions" else
                     f"LLM: {config.LLM_PROVIDER} / {model_name()}"
                     + (" + rule-based coverage check" if self._coverage_added else "")
                     if config.LLM_ROLE == "full" else

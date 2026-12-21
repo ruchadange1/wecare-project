@@ -175,6 +175,23 @@ class FakeLLMTests(unittest.TestCase):
         self.assertEqual(r["method"]["llm_error"], "LLM unreachable")
         self.assertTrue(any("rule-based" in x for x in r["limitations"]))
 
+    def test_full_mode_success_label(self):
+        """Regression for Issue 6: 'full' mode success must show 'LLM:' label."""
+        r, _ = self.run_with([self.answer([self.key_for("watchdog")])])
+        # full mode: LLM writes findings
+        self.assertEqual(r["method"]["report_source"], "llm")
+        label = r["method"]["summary_generated_by"]
+        self.assertTrue(
+            label.startswith("LLM:") or "rule-based coverage" in label,
+            f"Unexpected full-mode success label: {label!r}"
+        )
+
+    def test_full_mode_failure_label_not_llm(self):
+        """Regression for Issue 6: 'full' mode failure must NOT show 'LLM:' label."""
+        r, _ = self.run_with([inv.LLMError("LLM unreachable")])
+        self.assertEqual(r["method"]["report_source"], "fallback")
+        self.assertNotIn("LLM:", r["method"]["summary_generated_by"])
+
 
 class SuggestionModeTests(unittest.TestCase):
     """Default LLM role: rule findings + guarded AI suggestions."""
@@ -212,6 +229,16 @@ class SuggestionModeTests(unittest.TestCase):
         self.assertTrue(all(f["source"] == "rules" for f in r["findings"]))
         self.assertIn("Rule-based findings + AI suggestions (ollama / qwen2.5:3b)", r["method"]["summary_generated_by"])
         self.assertNotIn("10.226.1.9", seen["prompt"])  # still redacted
+
+    def test_suggestions_mode_failure_label(self):
+        """Regression for Issue 6: failed suggestions call must show 'generation failed',
+        not 'Rule-based findings + AI suggestions'."""
+        r, _ = self.run_with(inv.LLMError("LLM unreachable"))
+        label = r["method"]["summary_generated_by"]
+        self.assertIn("generation failed", label)
+        self.assertNotIn("Rule-based findings + AI suggestions", label)
+        self.assertEqual(r["probable_causes"], [])
+        self.assertTrue(r["findings"])
 
     def test_guard_removes_measured_failure_modes(self):
         def reply(prompt):
@@ -251,7 +278,9 @@ class SuggestionModeTests(unittest.TestCase):
 
     def test_llm_failure_keeps_complete_rule_summary(self):
         r, _ = self.run_with(inv.LLMError("LLM unreachable"))
-        self.assertEqual(r["method"]["summary_generated_by"], "Rule-based analysis (no LLM)")
+        # New behavior: Ollama was attempted but failed — label shows "generation failed"
+        self.assertIn("generation failed", r["method"]["summary_generated_by"])
+        self.assertNotIn("Rule-based findings + AI suggestions", r["method"]["summary_generated_by"])
         self.assertTrue(r["findings"])
         self.assertEqual(r["probable_causes"], [])
 
@@ -369,13 +398,24 @@ class ReportModeTests(unittest.TestCase):
         self.assertTrue(ev["references"][0]["source_file"])
         self.assertTrue(ev["references"][0]["line_range"])
 
-    def test_duplicate_paragraphs_are_dropped_from_later_sections(self):
-        dup = "A watchdog reset is the current server-specific issue."
+    def test_successful_report_has_llm_report_source_and_label(self):
+        """Regression test for UnboundLocalError: report_source must be accessible
+        when _run_model succeeds, and the method label must say 'LLM report:'."""
+        r, calls = self.run_with([self.report_json()])
+        self.assertEqual(len(calls), 1)
+        # The key regression guard: report_source must be "llm" on success
+        self.assertEqual(r["method"]["report_source"], "llm")
+        self.assertIn("LLM report: ollama / qwen2.5:3b", r["method"]["summary_generated_by"])
+        self.assertIsNone(r["method"]["llm_error"])
+        self.assertTrue(r["findings"])
+        wd = self.key_for("watchdog")
+        # This report cites a valid evidence key so it passes the citation check.
+        dup = f"A watchdog reset is the current server-specific issue ({wd})."
         raw = json.dumps({
             "initial_insights": dup,
             "change_event_analysis": dup,
             "entity_analysis": "NIC behaviour is reported separately.",
-            "final_report": "Check the reset trigger. Possible cause is unconfirmed.",
+            "final_report": f"Check the reset trigger. Possible cause is unconfirmed.",
         })
         r, _ = self.run_with([raw])
         self.assertEqual(r["report"]["initial_insights"], dup)
@@ -407,7 +447,9 @@ class ReportModeTests(unittest.TestCase):
     def test_llm_failure_uses_labelled_fallback(self):
         r, _ = self.run_with([inv.LLMError("LLM unreachable")])
         self.assertEqual(r["method"]["report_source"], "fallback")
-        self.assertEqual(r["method"]["summary_generated_by"], "Rule-based analysis (no LLM)")
+        # New behavior: label shows Ollama was attempted but generation failed
+        self.assertIn("generation failed", r["method"]["summary_generated_by"])
+        self.assertNotIn("LLM report:", r["method"]["summary_generated_by"])
         self.assertEqual(r["method"]["llm_error"], "LLM unreachable")
         self.assertIn("not generated by the language model", r["report"]["final_report"])
         self.assertTrue(any("not generated by Qwen" in x for x in r["limitations"]))
@@ -436,10 +478,11 @@ class ReportModeTests(unittest.TestCase):
         })
         r, calls = self.run_with([uncited, uncited])
         self.assertEqual(len(calls), 2)
-        self.assertEqual(r["method"]["report_source"], "llm")
-        self.assertEqual(r["citation_validation"]["keys_cited_by_model"], 0)
-        self.assertEqual(r["citation_validation"]["keys_valid"], 0)
-        self.assertTrue(any("did not cite" in n for n in r["limitations"]))
+        # New behavior: no citations after all retries → fallback, not labeled llm
+        self.assertEqual(r["method"]["report_source"], "fallback")
+        self.assertNotIn("LLM report:", r["method"]["summary_generated_by"])
+        # Rule findings must still be present
+        self.assertTrue(r["findings"])
 
     def test_empty_model_output_falls_back(self):
         empty = json.dumps({k: "" for k in
@@ -555,29 +598,32 @@ class SemanticRetrievalEngineTests(unittest.TestCase):
         self.assertEqual(r["method"]["semantic_retrieval"], "used")
         self.assertGreater(fake.calls, 0)
 
-    def test_unavailable_embedder_falls_back_to_rules(self):
+    def test_unavailable_embedder_raises_investigation_error(self):
+        """When SEMANTIC_RETRIEVAL=true and the embedder fails, investigate() must raise
+        InvestigationError(503) — not silently complete with rule-only evidence."""
         store = self.engine.store
         eng = InvestigationEngine(
             store, summaries_dir=tempfile.mkdtemp(),
             embedder=BoomEmbedder(), index_dir=tempfile.mkdtemp())
-        r = eng.investigate("AAA1111", save=False)
-        self.assertEqual(r["method"]["semantic_retrieval"], "unavailable")
-        self.assertEqual(r["method"]["semantic_chunks_added"], 0)
-        self.assertTrue(any("Embedding retrieval failed" in n or "unavailable" in n
-                            for n in r["limitations"]))
-        self.assertTrue(r["findings"])
-        self.assertNotEqual(r["method"]["semantic_retrieval"], "used")
+        # setUp already sets SEMANTIC_RETRIEVAL=True via patcher
+        from app.investigation import InvestigationError
+        with self.assertRaises(InvestigationError) as ctx:
+            eng.investigate("AAA1111", save=False)
+        self.assertEqual(ctx.exception.status_code, 503)
+        self.assertIn("mandatory", str(ctx.exception).lower())
 
-    def test_get_runtime_embedder_failure_is_labelled(self):
+    def test_get_runtime_embedder_failure_raises_investigation_error(self):
+        """get_runtime_embedder returning None with SEMANTIC_RETRIEVAL=true must raise."""
         eng = InvestigationEngine(
             self.engine.store, summaries_dir=tempfile.mkdtemp(),
             index_dir=tempfile.mkdtemp())
+        from app.investigation import InvestigationError
         with mock.patch("app.semantic.get_runtime_embedder",
                         return_value=(None, "OSError: local model missing")):
-            r = eng.investigate("AAA1111", save=False)
-        self.assertEqual(r["method"]["semantic_retrieval"], "unavailable")
-        self.assertTrue(any("Embedding retrieval was unavailable" in n for n in r["limitations"]))
-        self.assertIn("rules only", " ".join(r["limitations"]))
+            with self.assertRaises(InvestigationError) as ctx:
+                eng.investigate("AAA1111", save=False)
+        self.assertEqual(ctx.exception.status_code, 503)
+        self.assertIn("mandatory", str(ctx.exception).lower())
 
 
 def _ollama_reachable():
