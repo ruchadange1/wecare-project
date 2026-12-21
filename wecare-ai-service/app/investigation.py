@@ -211,9 +211,11 @@ class InvestigationEngine:
             raw = extract_json(reply)
             attempt_validator = CitationValidator(self.store, selection.by_key(), service_tag, tsr)
             report = validate_narrative_report(raw, attempt_validator)
-            # Retry missing citations while attempts remain; last attempt keeps the LLM
-            # report and records 0 valid keys rather than substituting a rule-based report.
-            require_cites = bool(selection.selected) and attempt < config.LLM_MAX_ATTEMPTS
+            # Issue 3: require valid citations on every attempt including the last one,
+            # when evidence items are present. The previous code skipped the check on
+            # the final attempt ("attempt < config.LLM_MAX_ATTEMPTS"), allowing a report
+            # with zero citations to be labelled as a successful LLM report.
+            require_cites = bool(selection.selected)
             if not report_needs_retry(raw, report, require_citations=require_cites):
                 validator.report = attempt_validator.report
                 restored = dedupe_report_sections(redactor.restore(report))
@@ -332,12 +334,13 @@ class InvestigationEngine:
         """Ticket-scoped embedding search.
 
         Production behavior (SEMANTIC_RETRIEVAL=true):
-          - Failure is explicit: sets _semantic_status='unavailable' and records the reason.
-          - The investigation continues with rule-based evidence only, but the method label
-            and limitations section clearly reflect that semantic search did not run.
+          - BGE unavailable → sets _semantic_status='unavailable', records reason, returns [].
+            The caller (_investigate) checks this flag and raises InvestigationError so the
+            AI job is marked failed rather than silently completing with rule-only evidence.
+          - Zero hits after a successful search → valid; _semantic_status='used', returns [].
 
         Evaluation/test behavior (SEMANTIC_RETRIEVAL=false):
-          - Returns [] with status 'disabled'. No failure is recorded.
+          - Returns [] with status 'disabled'. No failure is recorded or raised.
         """
         self._semantic_status = "disabled"
         self._semantic_chunks_added = 0
@@ -351,8 +354,8 @@ class InvestigationEngine:
             self.embedder = embedder
         if embedder is None:
             self._semantic_status = "unavailable"
-            reason = f"BGE model unavailable: {err}" if err and err not in ("disabled",) else "BGE model unavailable"
-            notes.append(f"Semantic retrieval failed — {reason}. Evidence selected by rules only.")
+            reason = str(err) if err and err not in ("disabled",) else "BGE model could not be loaded"
+            notes.append(f"Semantic retrieval failed — {reason}.")
             return []
         try:
             from app.semantic import INDEX_DIR, SemanticIndex
@@ -362,8 +365,9 @@ class InvestigationEngine:
             return hits
         except Exception as exc:
             self._semantic_status = "unavailable"
-            logger.warning("Semantic retrieval failed: %s", exc)
-            notes.append(f"Semantic retrieval failed ({type(exc).__name__}). Evidence selected by rules only.")
+            reason = f"{type(exc).__name__}: {exc}"
+            logger.warning("Semantic retrieval failed: %s", reason)
+            notes.append(f"Semantic retrieval failed ({reason}).")
             return []
 
     # --------------------------------------------------------------- public API
@@ -386,6 +390,15 @@ class InvestigationEngine:
         chunks = self.store.chunks_for(service_tag, tsr)
         selection = select_evidence(chunks, self.baseline)
         hits = self._retrieve_semantic(service_tag, tsr, notes)
+
+        # Issue 1: mandatory semantic — fail the AI job if BGE failed in production.
+        if config.SEMANTIC_RETRIEVAL and self._semantic_status == "unavailable":
+            raise InvestigationError(
+                f"Semantic retrieval is mandatory but failed: {notes[-1] if notes else 'unknown reason'}. "
+                "Fix the BGE model or set WECARE_SEMANTIC_RETRIEVAL=false for evaluation only.",
+                status_code=503,
+            )
+
         if hits:
             self._semantic_chunks_added = add_semantic_hits(
                 selection, chunks, [h["chunk_id"] for h in hits])
@@ -422,7 +435,13 @@ class InvestigationEngine:
                 "references": validator.verified_chunks(item.key),
             })
 
-        llm_used = config.LLM_PROVIDER != "extractive" and not llm_error
+        # llm_attempted: provider is ollama and we tried to call it (regardless of outcome)
+        llm_attempted = config.LLM_PROVIDER != "extractive"
+        # llm_used: attempted AND no connection/runtime error
+        llm_used = llm_attempted and not llm_error
+        # Issue 2: a failed LLM must never produce a label that claims AI success.
+        # report_source is "llm" only when the model produced a usable, validated report.
+        llm_report_succeeded = llm_used and report_source == "llm"
         summary_by_llm = llm_used and config.LLM_ROLE == "full"   # LLM wrote findings
         severity_raised: List[str] = []
         # Recency is computed from verified evidence dates, never taken from the model.
@@ -494,7 +513,10 @@ class InvestigationEngine:
             "method": {
                 # Shown on the dashboard so a rule-based summary is never mistaken for AI text.
                 "summary_generated_by": (
-                    "Rule-based analysis (no LLM)" if not llm_used else
+                    "Rule-based analysis (no LLM)" if not llm_attempted else
+                    # LLM was attempted but failed — be explicit, never claim AI success
+                    f"Rule-based analysis (Ollama/{model_name()} generation failed)"
+                    if not llm_report_succeeded else
                     f"Rule-based findings + AI suggestions ({config.LLM_PROVIDER} / {model_name()})"
                     if config.LLM_ROLE == "suggestions" else
                     f"LLM: {config.LLM_PROVIDER} / {model_name()}"
@@ -502,7 +524,7 @@ class InvestigationEngine:
                     if config.LLM_ROLE == "full" else
                     f"LLM report: {config.LLM_PROVIDER} / {model_name()}"
                     + (" [semantic unavailable]" if self._semantic_status == "unavailable" else "")),
-                "report_source": report_source if llm_used else "fallback",
+                "report_source": report_source if llm_report_succeeded else "fallback",
                 "llm_role": config.LLM_ROLE if config.LLM_PROVIDER != "extractive" else None,
                 "ai_suggestions": self._suggestion_report.to_dict() if self._suggestion_report else None,
                 "llm_provider": config.LLM_PROVIDER,

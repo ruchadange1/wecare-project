@@ -425,8 +425,9 @@ class MandatorySemanticTests(unittest.TestCase):
                                    index_dir=tempfile.mkdtemp())
 
     def test_failing_embedder_sets_unavailable_status(self):
-        """When the embedder raises, semantic_retrieval must be 'unavailable', not 'disabled'."""
-        from app.investigation import InvestigationEngine
+        """When SEMANTIC_RETRIEVAL=true and BGE fails, investigate() must raise
+        InvestigationError — not silently complete with rule-only evidence."""
+        from app.investigation import InvestigationEngine, InvestigationError
 
         class BoomEmbedder:
             name = "test/boom"
@@ -440,56 +441,30 @@ class MandatorySemanticTests(unittest.TestCase):
             embedder=BoomEmbedder(), index_dir=tempfile.mkdtemp()
         )
         with mock.patch.object(config, "SEMANTIC_RETRIEVAL", True):
-            r = engine.investigate("AAA1111", save=False)
+            with self.assertRaises(InvestigationError) as ctx:
+                engine.investigate("AAA1111", save=False)
 
-        self.assertEqual(r["method"]["semantic_retrieval"], "unavailable")
-        # Rule findings must still be present
-        self.assertTrue(r["findings"])
-        # Limitations must explain what happened
-        self.assertTrue(any("Semantic retrieval failed" in n or "unavailable" in n
-                            for n in r["limitations"]))
+        self.assertEqual(ctx.exception.status_code, 503)
+        self.assertIn("mandatory", str(ctx.exception).lower())
 
     def test_method_label_shows_semantic_unavailable(self):
-        """The summary_generated_by label must flag semantic failure visibly."""
+        """When semantic is disabled (SEMANTIC_RETRIEVAL=false), the method label
+        must NOT claim semantic was used, and investigation succeeds with rules only."""
         from app.investigation import InvestigationEngine
-
-        class BoomEmbedder:
-            name = "test/boom"
-            revision = "v1"
-            def encode(self, texts, is_query=False):
-                raise RuntimeError("model weights missing")
 
         store, _ = load_chunks(write_jsonl(faulty_server("AAA1111") + quiet_server()))
         engine = InvestigationEngine(
             store, summaries_dir=tempfile.mkdtemp(),
-            embedder=BoomEmbedder(), index_dir=tempfile.mkdtemp()
+            index_dir=tempfile.mkdtemp()
         )
-        with mock.patch.object(config, "SEMANTIC_RETRIEVAL", True), \
-             mock.patch.object(config, "LLM_PROVIDER", "ollama"), \
-             mock.patch.object(config, "LLM_ROLE", "report"):
-            # Fake a successful LLM call so we see the method label clearly
-            from app import investigation as inv_mod
-            from tests.helpers import faulty_server as fs
-            from app.selection import select_evidence
-            from app.evidence import FleetBaseline
+        # With semantic disabled, investigation should complete normally with rules
+        with mock.patch.object(config, "SEMANTIC_RETRIEVAL", False):
+            r = engine.investigate("AAA1111", save=False)
 
-            tsr = "TSR20260731160128_AAA1111.pl.zip"
-            chunks = store.chunks_for("AAA1111", tsr)
-            baseline = FleetBaseline(store)
-            sel = select_evidence(chunks, baseline)
-            key = sel.selected[0].key if sel.selected else "E01"
-
-            fake_report = json.dumps({
-                "initial_insights": f"A fault was found ({key}).",
-                "change_event_analysis": f"The fault dates from the SEL ({key}).",
-                "entity_analysis": "The reset path is the entity.",
-                "final_report": "Investigate the fault.",
-            })
-
-            with mock.patch.object(inv_mod, "call_llm", return_value=fake_report):
-                r = engine.investigate("AAA1111", save=False)
-
-        self.assertIn("[semantic unavailable]", r["method"]["summary_generated_by"])
+        self.assertEqual(r["method"]["semantic_retrieval"], "disabled")
+        self.assertNotIn("[semantic unavailable]", r["method"]["summary_generated_by"])
+        # Rule findings must still be present
+        self.assertTrue(r["findings"])
 
     def test_semantic_disabled_does_not_set_unavailable(self):
         """SEMANTIC_RETRIEVAL=false must set status 'disabled', not 'unavailable'."""
@@ -500,7 +475,7 @@ class MandatorySemanticTests(unittest.TestCase):
 
     def test_no_eligible_chunks_returns_empty_hits(self):
         """A TSR with only lifecycle events (no .txt/.log) must yield zero hits,
-        not a failure."""
+        not a failure — zero results after successful search is acceptable."""
         # Only lifecycle events — no embeddable chunks
         records = [r for r in faulty_server("LC0001") if r["file"].endswith(".xml")]
         store, _ = load_chunks(write_jsonl(records))
@@ -514,6 +489,330 @@ class MandatorySemanticTests(unittest.TestCase):
             hits = engine._retrieve_semantic("LC0001", "TSR20260731160128_LC0001.pl.zip", notes)
         self.assertEqual(hits, [])
         self.assertEqual(engine._semantic_status, "used")  # ran, just found nothing
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 6b. New: mandatory semantic raises InvestigationError (Issue 1)
+# ─────────────────────────────────────────────────────────────────────────────
+
+class MandatorySemanticJobFailureTests(unittest.TestCase):
+    """When SEMANTIC_RETRIEVAL=true and BGE fails, the investigation must fail,
+    not silently complete with rule-only evidence (Issue 1)."""
+
+    def _engine(self):
+        store, _ = load_chunks(write_jsonl(faulty_server("AAA1111") + quiet_server()))
+        from app.investigation import InvestigationEngine
+        return InvestigationEngine(store, summaries_dir=tempfile.mkdtemp(),
+                                   index_dir=tempfile.mkdtemp())
+
+    def test_bge_failure_raises_investigation_error_503(self):
+        from app.investigation import InvestigationEngine, InvestigationError
+
+        class BrokenEmbedder:
+            name = "test/broken"
+            revision = "v0"
+            def encode(self, texts, is_query=False):
+                raise RuntimeError("GPU OOM")
+
+        store, _ = load_chunks(write_jsonl(faulty_server("AAA1111") + quiet_server()))
+        eng = InvestigationEngine(store, summaries_dir=tempfile.mkdtemp(),
+                                  embedder=BrokenEmbedder(), index_dir=tempfile.mkdtemp())
+        with mock.patch.object(config, "SEMANTIC_RETRIEVAL", True):
+            with self.assertRaises(InvestigationError) as ctx:
+                eng.investigate("AAA1111", save=False)
+        self.assertEqual(ctx.exception.status_code, 503)
+        self.assertIn("mandatory", str(ctx.exception).lower())
+
+    def test_bge_missing_at_runtime_raises_503(self):
+        """get_runtime_embedder returning None must also fail the job."""
+        from app.investigation import InvestigationError
+        engine = self._engine()
+        with mock.patch.object(config, "SEMANTIC_RETRIEVAL", True), \
+             mock.patch("app.semantic.get_runtime_embedder", return_value=(None, "model not found")):
+            with self.assertRaises(InvestigationError) as ctx:
+                engine.investigate("AAA1111", save=False)
+        self.assertEqual(ctx.exception.status_code, 503)
+
+    def test_semantic_disabled_completes_normally(self):
+        """SEMANTIC_RETRIEVAL=false must let investigation complete (eval/test mode)."""
+        engine = self._engine()
+        with mock.patch.object(config, "SEMANTIC_RETRIEVAL", False):
+            r = engine.investigate("AAA1111", save=False)
+        self.assertEqual(r["method"]["semantic_retrieval"], "disabled")
+        self.assertTrue(r["findings"])
+
+    def test_zero_semantic_hits_completes_normally(self):
+        """Zero matches after a successful search is acceptable — not a failure."""
+        from app.investigation import InvestigationEngine
+        store, _ = load_chunks(write_jsonl(faulty_server("AAA1111") + quiet_server()))
+        eng = InvestigationEngine(store, summaries_dir=tempfile.mkdtemp(),
+                                  embedder=TinyEmbedder(), index_dir=tempfile.mkdtemp())
+        with mock.patch.object(config, "SEMANTIC_RETRIEVAL", True):
+            # Patch retrieve_for_tsr to return [] (valid: no relevant chunks found)
+            from app.semantic import SemanticIndex
+            with mock.patch.object(SemanticIndex, "retrieve_for_tsr", return_value=[]):
+                r = eng.investigate("AAA1111", save=False)
+        self.assertEqual(r["method"]["semantic_retrieval"], "used")
+        self.assertTrue(r["findings"])
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 6c. New: failed LLM must not be labelled AI success (Issue 2)
+# ─────────────────────────────────────────────────────────────────────────────
+
+class OllamaFailureNotLabelledSuccessTests(unittest.TestCase):
+    """Failed Ollama generation must never produce report_source='llm' (Issue 2)."""
+
+    def _engine(self):
+        store, _ = load_chunks(write_jsonl(faulty_server("AAA1111") + quiet_server()))
+        from app.investigation import InvestigationEngine
+        return InvestigationEngine(store, summaries_dir=tempfile.mkdtemp())
+
+    def _run_with_llm_error(self):
+        engine = self._engine()
+        from app import investigation as inv_mod
+        from app.summarizer import LLMError
+        with mock.patch.object(config, "LLM_PROVIDER", "ollama"), \
+             mock.patch.object(config, "LLM_ROLE", "report"), \
+             mock.patch.object(config, "SEMANTIC_RETRIEVAL", False), \
+             mock.patch.object(inv_mod, "call_llm", side_effect=LLMError("connection refused")):
+            return engine.investigate("AAA1111", save=False)
+
+    def test_llm_failure_report_source_is_fallback(self):
+        r = self._run_with_llm_error()
+        self.assertEqual(r["method"]["report_source"], "fallback")
+        self.assertNotEqual(r["method"]["report_source"], "llm")
+
+    def test_llm_failure_method_label_says_failed(self):
+        r = self._run_with_llm_error()
+        label = r["method"]["summary_generated_by"]
+        self.assertIn("failed", label.lower())
+        # Must not claim "LLM report:" when generation failed
+        self.assertNotIn("LLM report:", label)
+
+    def test_llm_failure_rule_findings_still_present(self):
+        r = self._run_with_llm_error()
+        self.assertTrue(r["findings"], "Rule findings must be present even when LLM fails")
+
+    def test_llm_failure_llm_error_field_set(self):
+        r = self._run_with_llm_error()
+        self.assertIsNotNone(r["method"]["llm_error"])
+        self.assertIn("connection refused", r["method"]["llm_error"])
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 6d. New: citation required on final retry (Issue 3)
+# ─────────────────────────────────────────────────────────────────────────────
+
+class CitationFinalRetryTests(unittest.TestCase):
+    """Every attempt including the last must require valid citations (Issue 3)."""
+
+    def _engine(self):
+        store, _ = load_chunks(write_jsonl(faulty_server("AAA1111") + quiet_server()))
+        from app.investigation import InvestigationEngine
+        return InvestigationEngine(store, summaries_dir=tempfile.mkdtemp())
+
+    def test_no_citations_after_all_retries_produces_fallback_not_llm(self):
+        """If the model never cites evidence across all attempts, the report must
+        be labelled fallback, not LLM."""
+        engine = self._engine()
+        from app import investigation as inv_mod
+
+        # Both attempts return a valid JSON structure but with no evidence keys cited
+        uncited = json.dumps({
+            "initial_insights": "The server has network issues.",
+            "change_event_analysis": "Events are dated in the lifecycle log.",
+            "entity_analysis": "The NIC is the relevant entity.",
+            "final_report": "Investigate the network. Cause unconfirmed.",
+        })
+
+        calls = []
+        def fake_llm(messages, system=None, schema=None):
+            calls.append(len(calls) + 1)
+            return uncited
+
+        with mock.patch.object(config, "LLM_PROVIDER", "ollama"), \
+             mock.patch.object(config, "LLM_ROLE", "report"), \
+             mock.patch.object(config, "LLM_MAX_ATTEMPTS", 2), \
+             mock.patch.object(config, "SEMANTIC_RETRIEVAL", False), \
+             mock.patch.object(inv_mod, "call_llm", fake_llm):
+            r = engine.investigate("AAA1111", save=False)
+
+        # Both attempts were made
+        self.assertEqual(len(calls), 2)
+        # Must fall back — never label as LLM success when citations are absent
+        self.assertEqual(r["method"]["report_source"], "fallback")
+        self.assertNotIn("LLM report:", r["method"]["summary_generated_by"])
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 6e. New: /ready endpoint production checks (Issue 4)
+# ─────────────────────────────────────────────────────────────────────────────
+
+class ReadyEndpointTests(unittest.TestCase):
+    """The /ready endpoint must return 503 for any missing production requirement
+    (Issue 4)."""
+
+    def _get_ready(self, semantic=True, llm_provider="ollama",
+                   ollama_reachable=True, model_available=True, api_key="testkey"):
+        from fastapi.testclient import TestClient
+        from app.main import app as fastapi_app
+
+        # Patch config
+        patches = [
+            mock.patch.object(config, "SEMANTIC_RETRIEVAL", semantic),
+            mock.patch.object(config, "LLM_PROVIDER", llm_provider),
+            mock.patch.object(config, "OLLAMA_MODEL", "qwen2.5:3b"),
+            mock.patch.object(config, "API_KEY", api_key),
+        ]
+
+        # Mock BGE embedder
+        from app import semantic as sem_mod
+        if semantic:
+            embedder_mock = (TinyEmbedder() if semantic else None, None)
+            patches.append(mock.patch.object(sem_mod, "get_runtime_embedder",
+                                             return_value=embedder_mock))
+
+        # Mock Ollama HTTP call
+        import urllib.request
+        import urllib.error
+        import io
+
+        class FakeResponse:
+            def __init__(self, body):
+                self._body = body.encode()
+            def read(self):
+                return self._body
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                pass
+
+        if not ollama_reachable:
+            patches.append(mock.patch("urllib.request.urlopen",
+                                      side_effect=urllib.error.URLError("refused")))
+        else:
+            models = [{"name": "qwen2.5:3b"}] if model_available else []
+            patches.append(mock.patch("urllib.request.urlopen",
+                                      return_value=FakeResponse(json.dumps({"models": models}))))
+
+        for p in patches:
+            p.start()
+
+        try:
+            client = TestClient(fastapi_app)
+            response = client.get("/ready")
+            return response.status_code, response.json()
+        finally:
+            for p in patches:
+                try:
+                    p.stop()
+                except RuntimeError:
+                    pass
+
+    def test_all_ok_returns_200(self):
+        status, body = self._get_ready()
+        self.assertEqual(status, 200)
+        self.assertTrue(body["ready"])
+
+    def test_semantic_disabled_returns_503(self):
+        """SEMANTIC_RETRIEVAL=false must make /ready return 503 in production."""
+        status, body = self._get_ready(semantic=False)
+        self.assertEqual(status, 503)
+        self.assertFalse(body["ready"])
+        self.assertIn("bge_model", body["not_ready"])
+
+    def test_extractive_provider_returns_503(self):
+        """LLM_PROVIDER=extractive is evaluation-only — must fail /ready."""
+        status, body = self._get_ready(llm_provider="extractive")
+        self.assertEqual(status, 503)
+        self.assertFalse(body["ready"])
+        self.assertIn("ollama", body["not_ready"])
+
+    def test_ollama_unreachable_returns_503(self):
+        status, body = self._get_ready(ollama_reachable=False)
+        self.assertEqual(status, 503)
+        self.assertFalse(body["ready"])
+        self.assertIn("ollama", body["not_ready"])
+
+    def test_model_not_available_returns_503(self):
+        status, body = self._get_ready(model_available=False)
+        self.assertEqual(status, 503)
+        self.assertFalse(body["ready"])
+        self.assertIn("ollama_model", body["not_ready"])
+
+    def test_missing_api_key_returns_503(self):
+        status, body = self._get_ready(api_key="")
+        self.assertEqual(status, 503)
+        self.assertFalse(body["ready"])
+        self.assertIn("auth", body["not_ready"])
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 6f. New: device identity check for duplicate uploads (Issue 6)
+# ─────────────────────────────────────────────────────────────────────────────
+
+class DuplicateIdentityCheckTests(unittest.TestCase):
+    """Device identity must be validated even when the TSR was already ingested (Issue 6)."""
+
+    def _setup(self):
+        # Pre-load a TSR for AAA1111
+        store, _ = load_chunks(write_jsonl(faulty_server("AAA1111")))
+        from app.investigation import InvestigationEngine
+        from app.ingest import JobStore
+        engine = InvestigationEngine(store, summaries_dir=tempfile.mkdtemp(),
+                                     ingested_dir=tempfile.mkdtemp())
+        jobs = JobStore(Path(tempfile.mkdtemp()) / "jobs.json")
+        return engine, jobs
+
+    def _make_zip(self, tag: str) -> Path:
+        import zipfile
+        tmp = Path(tempfile.mkdtemp())
+        zp = tmp / f"TSR20260731160128_{tag}.pl.zip"
+        with zipfile.ZipFile(zp, "w") as zf:
+            zf.writestr("tsr/hardware/sysinfo/lcfiles/curr_lclog.xml", "<log/>")
+        return zp
+
+    def test_duplicate_with_wrong_expected_tag_fails(self):
+        """Re-uploading a known TSR with wrong expected_service_tag must fail."""
+        engine, jobs = self._setup()
+        # TSR for AAA1111 is already in the store
+        self.assertTrue(engine.store.has_tsr("TSR20260731160128_AAA1111.pl.zip"))
+
+        zip_path = self._make_zip("AAA1111")
+        job = jobs.create("job-dup-mismatch", "TSR20260731160128_AAA1111.pl.zip")
+
+        result = ingest(engine, jobs, job["job_id"], zip_path,
+                        file_name="TSR20260731160128_AAA1111.pl.zip",
+                        expected_service_tag="WRONG111")
+
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["error"]["code"], "device_mismatch")
+        self.assertIn("AAA1111", result["error"]["message"])
+
+    def test_duplicate_with_correct_expected_tag_succeeds(self):
+        """Re-uploading with matching expected_service_tag must succeed."""
+        engine, jobs = self._setup()
+        zip_path = self._make_zip("AAA1111")
+        job = jobs.create("job-dup-ok", "TSR20260731160128_AAA1111.pl.zip")
+
+        result = ingest(engine, jobs, job["job_id"], zip_path,
+                        file_name="TSR20260731160128_AAA1111.pl.zip",
+                        expected_service_tag="AAA1111")
+
+        self.assertEqual(result["status"], "completed")
+
+    def test_duplicate_without_expected_tag_succeeds(self):
+        """Re-uploading without an expected tag must still succeed."""
+        engine, jobs = self._setup()
+        zip_path = self._make_zip("AAA1111")
+        job = jobs.create("job-dup-no-check", "TSR20260731160128_AAA1111.pl.zip")
+
+        result = ingest(engine, jobs, job["job_id"], zip_path,
+                        file_name="TSR20260731160128_AAA1111.pl.zip",
+                        expected_service_tag=None)
+
+        self.assertEqual(result["status"], "completed")
 
 
 # ─────────────────────────────────────────────────────────────────────────────

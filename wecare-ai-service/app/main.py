@@ -7,6 +7,7 @@ Every endpoint except /health requires the X-API-Key header when
 AI_SERVICE_API_KEY is set (it must be set for any shared or demo environment).
 """
 import hmac
+import json
 import logging
 import shutil
 import tempfile
@@ -112,58 +113,90 @@ def health(request: Request):
 
 @app.get("/ready")
 def ready(request: Request):
-    """Readiness check: verifies BGE model, Ollama connectivity and the configured model.
+    """Readiness check: returns 200 only when ALL mandatory production components are
+    correctly configured and reachable.
 
-    Returns 200 when all required services are available.
-    Returns 503 with a details object listing what is not ready.
+    Mandatory in production:
+      - BGE embedding model loaded (when WECARE_SEMANTIC_RETRIEVAL=true)
+      - Ollama reachable (when LLM_PROVIDER=ollama)
+      - Configured Ollama model available
+      - API key set
+
+    Returns 200 {"ready": true} when all mandatory checks pass.
+    Returns 503 {"ready": false, "details": {...}} listing every failing check.
     """
     import urllib.request as _req
     import urllib.error as _err
 
     issues: dict = {}
+    not_ready: list = []
 
-    # 1. BGE embedding model
+    # 1. BGE embedding model — mandatory when SEMANTIC_RETRIEVAL=true
     if config.SEMANTIC_RETRIEVAL:
         from app.semantic import get_runtime_embedder
         embedder, err = get_runtime_embedder()
         if embedder is None:
             issues["bge_model"] = err or "unavailable"
+            not_ready.append("bge_model")
         else:
             issues["bge_model"] = "ok"
     else:
-        issues["bge_model"] = "disabled"
+        # SEMANTIC_RETRIEVAL=false is only allowed for evaluation/tests.
+        # Flag it as not production-ready.
+        issues["bge_model"] = "DISABLED — set WECARE_SEMANTIC_RETRIEVAL=true for production"
+        not_ready.append("bge_model")
 
-    # 2. Ollama connectivity
+    # 2. Ollama connectivity — mandatory when LLM_PROVIDER=ollama
     if config.LLM_PROVIDER == "ollama":
-        ollama_ok = False
-        model_ok = False
         try:
             with _req.urlopen(f"{config.OLLAMA_URL}/api/tags", timeout=5) as resp:
                 data = json.loads(resp.read().decode())
-                ollama_ok = True
                 available = [m.get("name", "") for m in data.get("models", [])]
                 model_ok = any(
                     config.OLLAMA_MODEL == m or config.OLLAMA_MODEL == m.split(":")[0]
                     for m in available
                 )
                 issues["ollama"] = "ok"
-                issues["ollama_model"] = "ok" if model_ok else f"model '{config.OLLAMA_MODEL}' not found in {available}"
+                if model_ok:
+                    issues["ollama_model"] = "ok"
+                else:
+                    issues["ollama_model"] = (
+                        f"model '{config.OLLAMA_MODEL}' not found; "
+                        f"available: {available}. "
+                        f"Run: ollama pull {config.OLLAMA_MODEL}"
+                    )
+                    not_ready.append("ollama_model")
         except _err.URLError as exc:
             issues["ollama"] = f"unreachable: {exc}"
             issues["ollama_model"] = "unknown (Ollama unreachable)"
+            not_ready.extend(["ollama", "ollama_model"])
         except Exception as exc:
             issues["ollama"] = f"error: {exc}"
             issues["ollama_model"] = "unknown"
+            not_ready.extend(["ollama", "ollama_model"])
     else:
-        issues["ollama"] = "not configured"
-        issues["ollama_model"] = "not configured"
+        # extractive is only for evaluation — not a production LLM provider.
+        issues["ollama"] = f"LLM_PROVIDER={config.LLM_PROVIDER!r} — set LLM_PROVIDER=ollama for production"
+        issues["ollama_model"] = "not applicable"
+        if config.LLM_PROVIDER != "extractive":
+            not_ready.append("ollama")
+        # extractive is explicitly flagged as not production-ready
+        elif config.LLM_PROVIDER == "extractive":
+            issues["ollama"] = "LLM_PROVIDER=extractive (evaluation/test mode only — not production)"
+            not_ready.append("ollama")
 
-    # 3. API key
-    issues["auth"] = "enabled" if config.API_KEY else "DISABLED (set AI_SERVICE_API_KEY)"
+    # 3. API key — mandatory in any shared/production deployment
+    if config.API_KEY:
+        issues["auth"] = "ok"
+    else:
+        issues["auth"] = "MISSING — set AI_SERVICE_API_KEY in .env"
+        not_ready.append("auth")
 
-    not_ready = [k for k, v in issues.items() if isinstance(v, str) and v not in ("ok", "disabled", "not configured") and not v.startswith("DISABLED")]
     if not_ready:
-        return JSONResponse(status_code=503, content={"ready": False, "details": issues})
+        return JSONResponse(
+            status_code=503,
+            content={"ready": False, "not_ready": not_ready, "details": issues},
+        )
     return {"ready": True, "details": issues}
 
 

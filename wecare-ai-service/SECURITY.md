@@ -27,7 +27,37 @@
 | `.env`, data, summaries, ingested TSRs, jobs and eval results are git-ignored | `.gitignore` |
 | No secrets in code; `.env.example` holds placeholders only | `.env.example` |
 
-### Known residual risks (POC)
-- Redaction removes IPs, account names and e-mails, not hostnames, service tags or firmware details.
-- Single shared API key; no per-user authorization in the AI service (the dashboard has none either).
-- The malware scan in the upload system is simulated (existing behaviour).
+### Known residual risks and remaining security limitations
+
+#### Customer isolation (not implemented — requires company identity system)
+The AI service authenticates services with a single shared API key (`X-API-Key`). This authenticates
+the Node backend as a trusted caller but provides **no per-customer authorization**. Any request
+carrying the API key can access investigations and evidence for any service tag. In production,
+customer-level authorization must be layered on top using the company's identity system (e.g. JWT
+claims verifying the caller owns the device being queried). This cannot be implemented in code
+without knowing the company's auth infrastructure.
+
+#### Simulated malware scanning (not implemented — requires company infrastructure)
+The Node backend marks uploaded files `scan_status='clean'` after a **4-second timer**. This is
+a placeholder. No actual virus or malware analysis occurs. Files that are potentially malicious can
+trigger TSR parsing and investigation. In production, replace this with:
+- A real scanning pipeline (e.g. ClamAV, AWS GuardDuty Malware Protection, or a Lambda triggered
+  by an S3 event notification).
+- Files must remain in `scan_status='pending'` or `scan_status='quarantined'` until a real scan
+  confirms they are clean.
+- The AI ingestion trigger (`triggerAiInvestigation`) must only fire after a confirmed-clean result
+  from the real scanner, not after the timer.
+- If production scanning infrastructure is unavailable, keep files in `pending` state and document
+  clearly that the demo is operating without malware scanning.
+
+#### Other residual risks
+- Redaction removes IPs, account names, emails, tokens, passwords and PEM keys from LLM input.
+  Hostnames, service tags, firmware version strings and component names are not redacted.
+- Node.js chat route is disabled (`/api/chat` returns 503). If re-enabled, it must use the
+  Ollama-based AI service, not an external hosted API.
+- S3 bucket encryption and access control must be verified in the deployment configuration.
+  The code assumes server-side encryption is enforced by the bucket policy.
+- Presigned upload URLs are HMAC-signed in local mode. In S3 mode, AWS SDK presigned URLs are used.
+  Confirm URL expiry and scope are set correctly in your AWS configuration.
+- The `/ready` endpoint is unauthenticated (intentional — it's a readiness probe). Do not expose
+  it on a public interface in production; keep it on the internal/loopback interface only.

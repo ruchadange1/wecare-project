@@ -215,6 +215,16 @@ def ingest(engine, jobs: JobStore, job_id: str, zip_path: Path, file_name: str,
             warnings.append("This TSR was already ingested; the existing data was re-investigated.")
             service_tag = next(d["service_tag"] for d in engine.store.datasets() if d["source_tsr"] == name)
             parser_report = {}
+
+            # Issue 6: validate device identity even for duplicate uploads.
+            # The previously-stored tag is the authoritative identity.
+            if expected_service_tag and expected_service_tag.strip().upper() != service_tag.upper():
+                raise IngestError(
+                    "device_mismatch",
+                    f"Upload was registered for device {expected_service_tag}, "
+                    f"but the TSR belongs to {service_tag}. Ingestion rejected.",
+                    422,
+                )
         else:
             jobs.update(job_id, status="parsing")
             parsed = run_parser(zip_path, name)
