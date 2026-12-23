@@ -38,13 +38,14 @@ class CitationReport:
     chunks_rejected: List[str] = field(default_factory=list)
     dropped_items: List[str] = field(default_factory=list)
     severity_capped: List[str] = field(default_factory=list)
+    section_validation: Dict = field(default_factory=dict)  # Issue 2 fix: per-section validation
 
     @property
     def validity_rate(self) -> float:
         return 1.0 if self.keys_cited == 0 else self.keys_valid / self.keys_cited
 
     def to_dict(self) -> dict:
-        return {
+        result = {
             "keys_cited_by_model": self.keys_cited,
             "keys_valid": self.keys_valid,
             "model_citation_validity": round(self.validity_rate, 3),
@@ -55,6 +56,10 @@ class CitationReport:
             "severity_capped_to_evidence": self.severity_capped,
             "final_citation_validity": 1.0,  # by construction: only verified chunks are returned
         }
+        # Issue 2 fix: Include section validation if available
+        if self.section_validation:
+            result["section_validation"] = self.section_validation
+        return result
 
 
 def _record_time(excerpt: str):
@@ -222,17 +227,67 @@ def validate_narrative_report(raw: Optional[dict], validator: CitationValidator)
     return report
 
 
+def validate_narrative_sections(report: dict, validator: CitationValidator, evidence_available: bool = True) -> dict:
+    """
+    Validate that each non-empty narrative section cites at least one valid key.
+    Returns dict with per-section validation results.
+    
+    Issue 2 fix: Backend validation of factual report sections.
+    Each section must cite valid evidence if evidence is available.
+    """
+    section_validation = {}
+    for field in REPORT_FIELDS:
+        text = report.get(field, '')
+        if not text:
+            section_validation[field] = {
+                'has_content': False,
+                'has_citation': None,
+                'cited_keys': [],
+                'valid_keys': []
+            }
+            continue
+        
+        # Check if section has any valid citation
+        cited_keys = list(set(KEY_IN_TEXT_RE.findall(text)))
+        valid_cited = [k for k in cited_keys if validator.verified_chunks(k)]
+        
+        section_validation[field] = {
+            'has_content': True,
+            'has_citation': len(valid_cited) > 0 if evidence_available else None,
+            'cited_keys': cited_keys,
+            'valid_keys': valid_cited
+        }
+    
+    return section_validation
+
+
 def report_has_valid_citation(report: dict) -> bool:
     return any(KEY_IN_TEXT_RE.search(report.get(field) or "") for field in REPORT_FIELDS)
 
 
-def report_needs_retry(raw: Optional[dict], report: dict, *, require_citations: bool = False) -> bool:
+def report_needs_retry(raw: Optional[dict], report: dict, *, require_citations: bool = False, 
+                       evidence_available: bool = True) -> bool:
+    """
+    Determine if LLM report generation needs retry.
+    
+    Issue 2 fix: Handle reports with no evidence gracefully.
+    If evidence is unavailable, don't require citations.
+    """
     if raw is None:
         return True
     if not any(report.get(field) for field in REPORT_FIELDS):
         return True
-    if require_citations and not report_has_valid_citation(report):
-        return True
+    
+    # If evidence is available and citations are required,
+    # at least one section must have valid citations
+    if require_citations and evidence_available:
+        has_any_citation = any(
+            KEY_IN_TEXT_RE.search(report.get(field) or '') 
+            for field in REPORT_FIELDS
+        )
+        if not has_any_citation:
+            return True
+    
     return False
 
 

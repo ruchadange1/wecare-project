@@ -401,13 +401,29 @@
     // Strip any HTML tags that may appear in model-generated or finding text
     function stripHtml(str) { return String(str || '').replace(/<[^>]+>/g, ''); }
 
-    // Fix 4b: apply sensitive-data masking to all free-text content in the PDF
-    function safe(str) { return maskSensitive(stripHtml(str)); }
+    // Fix 4b+5a: apply sensitive-data masking and filename masking to all free-text content
+    function safe(str) { 
+      // First strip HTML, then mask sensitive placeholders, then mask any embedded filenames/paths
+      let cleaned = stripHtml(str);
+      cleaned = maskSensitive(cleaned);
+      // Also mask any TSR filenames or service tags that might appear in the text
+      cleaned = cleaned.replace(/TSR\d{14}_[A-Z0-9]+\.pl\.zip/gi, 'TSR...[REDACTED].pl.zip');
+      // Mask service tags, but skip already-redacted placeholders
+      cleaned = cleaned.replace(/\b[A-Z0-9]{7,10}\b/g, (match) => {
+        const commonWords = ['CURRENT', 'SYSTEM', 'DEBUG', 'INFO', 'LOG', 'ERROR', 'WARNING', 'CRITICAL', 'SERVICE'];
+        if (commonWords.includes(match.toUpperCase())) return match;
+        if (/^\d+$/.test(match)) return match;
+        if (/^E\d{2,3}$/.test(match)) return match; // Preserve evidence keys
+        if (match === 'REDACTED') return match; // Don't double-redact
+        return '[REDACTED]';
+      });
+      return cleaned;
+    }
 
     const lines = [
       'WeCare -- AI Investigation Summary',
-      `Service tag : ${safe(inv.service_tag || '')}`,
-      `TSR         : ${safe(inv.source_tsr || '')}`,
+      `Service tag : [REDACTED]`,  // Always mask service tag in PDF
+      `TSR         : ${maskFilename(inv.source_tsr || '')}`,
       `Collected   : ${safe(inv.tsr_collected_at || '')}`,
       `Generated   : ${safe(inv.generated_at || '')}`,
       `Method      : ${safe((inv.method || {}).summary_generated_by || '')}`,
@@ -474,7 +490,10 @@
     if (evidence.length) {
       lines.push('--- Evidence References ---');
       for (const e of evidence) {
-        const refs = (e.references || []).map(r => `${r.source_file || ''} lines ${r.line_range || ''}`).join('; ');
+        // Fix 5a: mask source filenames to prevent customer identifier exposure
+        const refs = (e.references || []).map(r => 
+          `${maskFilename(r.source_file || '')} lines ${r.line_range || ''}`
+        ).join('; ');
         // Fix 4c: key is always retained; message is masked for sensitive content
         lines.push(`${e.key}: ${safe(e.message || '')}`);
         if (refs) lines.push(`   Source: ${refs}`);
@@ -533,6 +552,56 @@
       .replace(/\[TOKEN_\d+\]/g,  '[TOKEN-REDACTED]')
       .replace(/\[KEY_\d+\]/g,    '[KEY-REDACTED]')
       .replace(/\[SECRET_\d+\]/g, '[SECRET-REDACTED]');
+  }
+
+  // Fix 5a: mask source filenames to prevent exposing customer identifiers
+  // while preserving evidence keys and line references.
+  function maskFilename(filename) {
+    const fname = String(filename || '');
+    
+    // Handle paths containing TSR filenames (e.g., /data/TSR20260731_TAG.pl.zip)
+    // Extract and mask the TSR filename component while preserving path structure
+    if (fname.includes('TSR') && /TSR\d{14}_[A-Z0-9]+\.pl\.zip/i.test(fname)) {
+      // Mask the service tag in the TSR filename wherever it appears
+      return fname.replace(/TSR\d{14}_[A-Z0-9]+\.pl\.zip/gi, 'TSR...[REDACTED].pl.zip');
+    }
+    
+    // Mask service tags that appear directly in paths or filenames
+    // Pattern: 7-10 alphanumeric characters (typical Dell service tag)
+    // But preserve common words like "current", "system", etc.
+    const serviceTagPattern = /\b[A-Z0-9]{7,10}\b/g;
+    let masked = fname.replace(serviceTagPattern, (match) => {
+      // Don't mask if it's a common filename component
+      const commonWords = ['CURRENT', 'SYSTEM', 'DEBUG', 'INFO', 'LOG', 'ERROR', 'WARNING', 'CRITICAL'];
+      if (commonWords.includes(match.toUpperCase())) return match;
+      // Don't mask if it's all numbers (likely a date/time)
+      if (/^\d+$/.test(match)) return match;
+      return '[REDACTED]';
+    });
+    
+    // Mask paths that may contain customer identifiers
+    // Keep first directory level and basename, mask middle directories
+    // e.g., /var/log/acme-corp/subdir/file.log → /var/.../file.log
+    if (masked.includes('/')) {
+      const parts = masked.split('/');
+      if (parts.length > 3) {
+        const first = parts.slice(0, 2).join('/');  // /var
+        const last = parts[parts.length - 1];       // file.log
+        masked = first + '/.../' + last;
+      }
+    }
+    
+    // Mask Windows paths similarly
+    if (masked.includes('\\')) {
+      const parts = masked.split('\\');
+      if (parts.length > 3) {
+        const first = parts.slice(0, 2).join('\\');  // C:\Logs
+        const last = parts[parts.length - 1];        // file.txt
+        masked = first + '\\...\\' + last;
+      }
+    }
+    
+    return masked;
   }
 
   function wrapPdfLines(text, width) {
@@ -691,6 +760,8 @@
     escapeHtml: esc,
     buildInvestigationPdf,
     reportPlainText,
+    maskSensitive,
+    maskFilename,
     downloadInvestigationPdf,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

@@ -255,7 +255,8 @@ test('PDF contains all required sections in correct order', () => {
   }
   // Content
   assert.ok(pdf.includes('watchdog reset'), 'PDF must contain watchdog reset content');
-  assert.ok(pdf.includes('ZZZ9999'),        'PDF must contain service tag');
+  // Service tag is now masked for privacy (Issue 1 fix)
+  assert.ok(pdf.includes('[REDACTED]'),     'PDF must mask service tags');
 
   // Historical label
   assert.ok(pdf.includes('HISTORICAL'), 'PDF must label historical findings');
@@ -543,4 +544,95 @@ test('PDF does not expose raw numbered sensitive placeholders', () => {
   // The fixture has [USER_1] and [IP_1] in E04 — must be masked
   assert.ok(!pdf.includes('[USER_1]'), 'raw [USER_1] must not appear in PDF output');
   assert.ok(!pdf.includes('[IP_1]'),   'raw [IP_1] must not appear in PDF output');
+});
+
+// ── Fix 5: PDF privacy - mask sensitive filenames ───────────────────────────
+
+test('PDF masks TSR filenames but preserves evidence keys and line ranges', () => {
+  const inv = JSON.parse(JSON.stringify(fixture.investigation));
+  // Add a reference with TSR filename
+  inv.evidence[0].references[0].source_file = 'TSR20260731161146_3CLDMP2.pl.zip';
+  inv.evidence[0].references[0].line_range = '100-120';
+  const text = panel.reportPlainText(inv);
+  
+  // Service tag in filename must be masked
+  assert.ok(!text.includes('3CLDMP2'), 'service tag in TSR filename must be masked');
+  assert.ok(text.includes('TSR...[REDACTED].pl.zip'), 'masked TSR filename must appear');
+  
+  // Evidence keys and line ranges must be preserved
+  assert.ok(text.includes('E01'), 'evidence key must be preserved');
+  assert.ok(text.includes('lines 100-120'), 'line range must be preserved');
+});
+
+test('PDF masks directory paths in source filenames', () => {
+  const inv = JSON.parse(JSON.stringify(fixture.investigation));
+  inv.evidence[0].references[0].source_file = '/var/log/customer-acme/idrac.log';
+  const text = panel.reportPlainText(inv);
+  
+  // Customer identifier in path must be masked
+  assert.ok(!text.includes('customer-acme'), 'customer identifier in path must be masked');
+  assert.ok(text.includes('/.../idrac.log'), 'generic path with basename must appear');
+});
+
+test('maskFilename handles various path formats', () => {
+  // TSR filenames (standalone)
+  assert.strictEqual(
+    panel.maskFilename('TSR20260731161146_3CLDMP2.pl.zip'),
+    'TSR...[REDACTED].pl.zip'
+  );
+  
+  // TSR filenames within paths
+  assert.strictEqual(
+    panel.maskFilename('/data/uploads/TSR20260731161146_3CLDMP2.pl.zip'),
+    '/data/uploads/TSR...[REDACTED].pl.zip'
+  );
+  
+  // Unix paths with service tags
+  assert.strictEqual(
+    panel.maskFilename('/var/log/3CLDMP2/idrac/file.txt'),
+    '/var/.../file.txt'
+  );
+  
+  // Windows paths with service tags (expect backslash separators)
+  assert.strictEqual(
+    panel.maskFilename('C:\\Logs\\3CLDMP2\\Debug\\file.txt'),
+    'C:\\Logs\\...\\file.txt'
+  );
+  
+  // Simple filenames (no path) are not over-masked
+  assert.ok(
+    panel.maskFilename('curr_lclog.xml').includes('curr_lclog.xml'),
+    'simple filename should be preserved'
+  );
+});
+
+test('PDF completely masks service tags in all contexts', () => {
+  const inv = JSON.parse(JSON.stringify(fixture.investigation));
+  inv.service_tag = '3CLDMP2';
+  inv.source_tsr = 'TSR20260731161146_3CLDMP2.pl.zip';
+  inv.executive_summary = 'Server 3CLDMP2 experienced issues.';
+  inv.findings[0].description = 'On device 3CLDMP2 we found errors.';
+  
+  const text = panel.reportPlainText(inv);
+  
+  // Service tag must not appear anywhere in PDF
+  const tagCount = (text.match(/3CLDMP2/g) || []).length;
+  assert.strictEqual(tagCount, 0, 'service tag must be completely redacted from PDF');
+  
+  // Should contain redaction markers
+  assert.ok(text.includes('[REDACTED]'), 'PDF should contain redaction markers');
+});
+
+test('PDF preserves evidence keys while masking other identifiers', () => {
+  const inv = JSON.parse(JSON.stringify(fixture.investigation));
+  inv.findings[0].description = 'Error on 3CLDMP2. See E01 and E02.';
+  
+  const text = panel.reportPlainText(inv);
+  
+  // Evidence keys must be preserved
+  assert.ok(text.includes('E01'), 'E01 must be preserved');
+  assert.ok(text.includes('E02'), 'E02 must be preserved');
+  
+  // Service tag must be masked
+  assert.ok(!text.includes('3CLDMP2'), 'service tag must be masked');
 });

@@ -217,7 +217,9 @@ class InvestigationEngine:
             # the final attempt ("attempt < config.LLM_MAX_ATTEMPTS"), allowing a report
             # with zero citations to be labelled as a successful LLM report.
             require_cites = bool(selection.selected)
-            if not report_needs_retry(raw, report, require_citations=require_cites):
+            evidence_available = bool(selection.selected)
+            if not report_needs_retry(raw, report, require_citations=require_cites, 
+                                    evidence_available=evidence_available):
                 validator.report = attempt_validator.report
                 restored = dedupe_report_sections(redactor.restore(report))
                 if not any(restored.values()):
@@ -226,6 +228,12 @@ class InvestigationEngine:
                 clean["executive_summary"] = restored["initial_insights"]
                 clean["limitations"] = [x for x in clean["limitations"]
                                         if "Rule-based summary:" not in x]
+                
+                # Issue 2 fix: Add section validation to report
+                from app.citations import validate_narrative_sections
+                section_val = validate_narrative_sections(restored, attempt_validator, evidence_available)
+                validator.report.section_validation = section_val
+                
                 if selection.selected and attempt_validator.report.keys_valid == 0:
                     notes.append("The language model did not cite any selected evidence keys; "
                                  "citation_validation counts model citations only.")
@@ -322,8 +330,12 @@ class InvestigationEngine:
 
     @staticmethod
     def _timeline(cited_items) -> List[dict]:
+        # Issue 3 fix: Only include evidence with valid timestamps in timeline
         events = []
         for item in cited_items:
+            # Skip items without any date information
+            if not item.first_seen and not item.last_seen:
+                continue
             if item.first_seen:
                 events.append({"timestamp": item.first_seen, "event": item.text.splitlines()[0][:160],
                                "evidence_key": item.key, "note": "first occurrence"})
@@ -404,7 +416,7 @@ class InvestigationEngine:
         selection = select_evidence(chunks, self.baseline)
         hits = self._retrieve_semantic(service_tag, tsr, notes)
 
-        # Issue 1: mandatory semantic — fail the AI job if BGE failed in production.
+        # Issue 2: mandatory semantic — fail the AI job if BGE failed in production.
         if config.SEMANTIC_RETRIEVAL and self._semantic_status == "unavailable":
             raise InvestigationError(
                 f"Semantic retrieval is mandatory but failed: {notes[-1] if notes else 'unknown reason'}. "
@@ -428,6 +440,19 @@ class InvestigationEngine:
                 if key in evidence_by_key and key not in cited_keys:
                     cited_keys.append(key)
         cited_items = [evidence_by_key[k] for k in sorted(cited_keys)]
+        
+        # Issue 2 fix: Check for sections without valid citations
+        section_val = getattr(validator.report, 'section_validation', {})
+        if section_val:
+            uncited_sections = [
+                field for field, val in section_val.items()
+                if val.get('has_content') and not val.get('has_citation') and val.get('has_citation') is not None
+            ]
+            if uncited_sections:
+                notes.append(
+                    f"These narrative sections lack valid evidence citations: {', '.join(uncited_sections)}. "
+                    "They may be speculative or unsupported."
+                )
 
         collected = tsr_collected_at(tsr)
         evidence = []
@@ -444,7 +469,9 @@ class InvestigationEngine:
                 "first_seen": item.first_seen,
                 "last_seen": item.last_seen,
                 "seen_on_other_servers_pct": round(item.fleet_prevalence * 100),
-                "last_seen_days_before_tsr_collection": days_before(collected, item.last_seen),
+                # Issue 3 fix: Only include last_seen_days if we have a valid date
+                # Missing dates must remain null, not defaulted to 0 or other misleading values
+                "last_seen_days_before_tsr_collection": days_before(collected, item.last_seen) if item.last_seen else None,
                 "references": validator.verified_chunks(item.key),
             })
 
@@ -458,6 +485,16 @@ class InvestigationEngine:
         llm_report_succeeded = llm_used and report_source == "llm"
         summary_by_llm = llm_used and config.LLM_ROLE == "full"   # LLM wrote findings
         severity_raised: List[str] = []
+        
+        # Issue 3 fix: Track evidence items with unknown dates
+        unknown_date_count = sum(1 for item in cited_items 
+                                if not item.last_seen and not item.first_seen)
+        if unknown_date_count > 0:
+            notes.append(
+                f"{unknown_date_count} evidence items lack timestamps and cannot be "
+                "classified as historical or current. They appear as 'unknown date' in the report."
+            )
+        
         # Recency is computed from verified evidence dates, never taken from the model.
         for finding in clean["findings"]:
             labels = {recency_of(days_before(collected, evidence_by_key[k].last_seen))
